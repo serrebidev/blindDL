@@ -496,6 +496,13 @@ def test_portable_helper_replaces_a_real_windows_folder(tmp_path, folder, note):
     # The swap is a swap: the file the new release does not ship is gone,
     # rather than left behind beside its replacement.
     assert not (target / "_internal" / "old-runtime.dll").exists()
+    assert (target / note).is_file(), (
+        "the user's own file is gone; everything under the test folder:\n"
+        + "\n".join(str(path.relative_to(tmp_path))
+                    for path in sorted(tmp_path.rglob("*")))
+        + "\nhelper log:\n"
+        + (log_path.read_text(encoding="utf-8", errors="replace")
+           if log_path.exists() else "(removed)"))
     assert (target / note).read_text(encoding="utf-8") == "keep me"
     assert (unrelated / "not-an-update.txt").read_text(encoding="utf-8") == (
         "leave me alone"
