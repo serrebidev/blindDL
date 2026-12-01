@@ -934,6 +934,71 @@ class AdultProviderTests(unittest.TestCase):
         self.assertEqual(items[0]["adult_category"], "gay")
         self.assertTrue(session.closed)
 
+    def test_aebn_net_links_map_to_the_urls_aebndl_reads(self):
+        cases = {
+            "https://straight.aebn.net/straight/movies/296198/british":
+                ("https://straight.aebn.com/straight/movies/296198/british",
+                 "straight"),
+            "https://gay.aebn.net/gay/movies/307465/x":
+                ("https://gay.aebn.com/gay/movies/307465/x", "gay"),
+            "https://m.aebn.net/movie/296198?theaterId=841":
+                ("https://straight.aebn.com/straight/movies/296198",
+                 "straight"),
+        }
+        for url, expected in cases.items():
+            self.assertTrue(adult_backend.is_supported_url(url))
+            self.assertEqual(adult_backend._aebn_movie_url(url), expected)
+        with self.assertRaises(ValueError):
+            adult_backend._aebn_movie_url("https://www.aebn.net/contentremoval")
+
+    def test_aebn_search_lists_each_movie_once(self):
+        card = (
+            '<a href="/gay/movies/{id}/slug{frag}">\n<picture>\n'
+            '<img src="//pic" title="{title}" alt="Gay Adult Movie" />'
+        )
+        page = "".join((
+            card.format(id=7, frag="", title="Muscle &amp; More"),
+            card.format(id=7, frag="#scene-1", title="Muscle &amp; More"),
+            card.format(id=8, frag="", title="Second"),
+        ))
+        with mock.patch.object(adult_backend.requests, "get",
+                               return_value=_Response(page)) as get:
+            items = adult_backend._search_aebn("muscle", "gay")
+
+        self.assertEqual([item["title"] for item in items],
+                         ["Muscle & More", "Second"])
+        self.assertEqual(items[0]["url"],
+                         "https://gay.aebn.com/gay/movies/7/slug")
+        self.assertEqual(get.call_args.kwargs["cookies"], {"ageGated": "true"})
+        self.assertEqual(adult_backend._search_aebn("x", "trans"), [])
+
+    def test_aebn_preview_manifest_becomes_the_whole_movie(self):
+        preview = (
+            '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" '
+            'mediaPresentationDuration="PT32S"><Period>'
+            '<SegmentTemplate presentationTimeOffset="474474000" '
+            'startNumber="237"/></Period></MPD>'
+        )
+        text = adult_backend._aebn_full_manifest(
+            preview.encode(), "https://cdn.test/lic(a)/m", 4942)
+
+        self.assertIn('mediaPresentationDuration="PT4942S"', text)
+        self.assertIn('startNumber="0"', text)
+        self.assertIn('presentationTimeOffset="0"', text)
+        self.assertIn("<BaseURL>https://cdn.test/lic(a)/m/</BaseURL>", text)
+
+    def test_aebn_results_play_the_whole_movie(self):
+        from blinddl import preview
+
+        item = {"kind": "adult", "provider": "aebn", "title": "Movie",
+                "url": "https://straight.aebn.com/straight/movies/1/m"}
+        with mock.patch.object(adult_backend, "aebn_stream",
+                               return_value="C:/tmp/movie.mpd") as stream:
+            location, title = preview.resolve_full_playback(item, False, {})
+
+        self.assertEqual((location, title), ("C:/tmp/movie.mpd", "Movie"))
+        stream.assert_called_once_with(item["url"])
+
     def test_aebn_download_uses_accessible_adapter(self):
         payload = {
             "provider": "aebn",

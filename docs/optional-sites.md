@@ -10,7 +10,10 @@ BlindDL does not implement these sites itself. It drives these projects:
 - [EchterAlsFake's unofficial API set](https://github.com/EchterAlsFake) and
   [`eaf_base_api`](https://github.com/EchterAlsFake/eaf_base_api) — the provider
   packages listed in [`requirements-adult.txt`](../requirements-adult.txt)
-- [`aebn-vod-downloader`](https://github.com/hyper440/aebn-vod-downloader)
+- [`aebn-vod-downloader`](https://github.com/hyper440/aebn-vod-downloader),
+  for AEBN. AEBN is searched like the other sites (its straight and gay
+  storefronts), takes aebn.com and aebn.net movie links, and Play full
+  plays the whole movie rather than the site's trailer.
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp), for everything with a built-in
   extractor
 

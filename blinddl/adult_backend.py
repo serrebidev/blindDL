@@ -136,7 +136,7 @@ _GAY_MALE_RESULT_PATTERN = re.compile(
 _TRUSTED_GAY_CATALOGS = {
     "mymusclevideo", "thisvid", "xhamster", "xnxx",
     "gay0day", "gayporno", "gayfuckporn", "icegay", "machotube", "homo",
-    "thegay",
+    "thegay", "aebn",
 }
 
 # Gay-only catalogs blindDL parses directly.  Their own search is already the
@@ -195,8 +195,9 @@ PROVIDERS = {
     provider.key: provider
     for provider in (
         Provider(
-            "aebn", "AEBN", "aebn_dl", ("aebn.com",),
+            "aebn", "AEBN", "aebn_dl", ("aebn.com", "aebn.net"), "search",
             config_class="", download_style="aebn",
+            search_categories=(CONTENT_STRAIGHT, CONTENT_GAY),
         ),
         Provider("beeg", "Beeg", "beeg_api", ("beeg.com",)),
         Provider(
@@ -1167,19 +1168,135 @@ def _import_aebn():
     return Downloader, Movie, CustomSession, aebn_utils
 
 
-def _aebn_content_category(url):
-    parts = [part for part in urlparse(url).path.split("/") if part]
-    if (len(parts) < 3 or parts[0] not in (CONTENT_STRAIGHT, CONTENT_GAY)
-            or parts[1] != "movies" or not parts[2].isdigit()):
-        raise ValueError(
-            "AEBN support requires a straight.aebn.com or gay.aebn.com "
-            "movie URL."
+_AEBN_MOVIE_PATH = re.compile(r"^/(straight|gay)/movies/(\d+)(/[^/]*)?/?$")
+_AEBN_MOBILE_PATH = re.compile(r"^/movie/(\d+)/?$")
+_AEBN_SEARCH_CARD = re.compile(
+    r'<a href="(/(straight|gay)/movies/(\d+)/[^"#]*)">\s*<picture>\s*'
+    r'<img[^>]*?\btitle="([^"]*)"'
+)
+
+
+def _aebn_movie_url(url):
+    """Return ``(aebn.com movie URL, category)`` for any AEBN movie link.
+
+    aebndl only understands ``https://<straight|gay>.aebn.com/<category>/
+    movies/<id>/...``. Every aebn.net host redirects to the same path on
+    aebn.com, and the m.aebn.net theater uses ``/movie/<id>``, which the
+    straight site redirects to the right movie whatever its category.
+    """
+    parsed = urlparse(url)
+    if not _host_matches(parsed.hostname, ("aebn.com", "aebn.net")):
+        raise ValueError("AEBN URL must use aebn.com or aebn.net.")
+    match = _AEBN_MOVIE_PATH.fullmatch(parsed.path)
+    if match is not None:
+        category, movie_id, slug = match.group(1), match.group(2), match.group(3) or ""
+        return (
+            f"https://{category}.aebn.com/{category}/movies/{movie_id}{slug}",
+            category,
         )
-    return parts[0]
+    match = _AEBN_MOBILE_PATH.fullmatch(parsed.path)
+    if match is not None:
+        return (
+            f"https://straight.aebn.com/straight/movies/{match.group(1)}",
+            CONTENT_STRAIGHT,
+        )
+    raise ValueError(
+        "AEBN support requires a movie URL from aebn.com or aebn.net."
+    )
+
+
+def _aebn_content_category(url):
+    return _aebn_movie_url(url)[1]
+
+
+def _search_aebn(query, category):
+    """Search AEBN's straight or gay storefront for whole movies."""
+    if category not in (CONTENT_STRAIGHT, CONTENT_GAY):
+        return []
+    response = requests.get(
+        f"https://{category}.aebn.com/{category}/search",
+        params={"queryType": "Free Form", "query": query},
+        headers={"User-Agent": _UA},
+        cookies={"ageGated": "true"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    items = []
+    seen = set()
+    for path, _cat, movie_id, title in _AEBN_SEARCH_CARD.findall(response.text):
+        if movie_id in seen:
+            continue
+        seen.add(movie_id)
+        items.append({
+            "id": f"adult:aebn:{movie_id}",
+            "kind": "adult",
+            "provider": "aebn",
+            "title": html.unescape(title).strip(),
+            "artist": "",
+            "source": "AEBN",
+            "duration_s": None,
+            "file_size": "",
+            "url": f"https://{category}.aebn.com{path}",
+            "adult_category": category,
+        })
+        if len(items) >= MAX_RESULTS_PER_SITE:
+            break
+    return items
+
+
+def _aebn_full_manifest(manifest, base_url, duration_s):
+    """Turn AEBN's 30-second preview MPD into one for the whole movie.
+
+    The preview manifest names the movie's real segment files but starts
+    numbering mid-movie and lasts half a minute. Every segment from 0 to the
+    end is served from the same path, which is how aebndl downloads the full
+    movie; numbering from 0 for the movie's whole length lets a player do
+    the same.
+    """
+    text = manifest.decode("utf-8") if isinstance(manifest, bytes) else manifest
+    text = re.sub(r'mediaPresentationDuration="[^"]*"',
+                  f'mediaPresentationDuration="PT{int(duration_s)}S"', text)
+    text = re.sub(r'startNumber="\d+"', 'startNumber="0"', text)
+    text = re.sub(r'presentationTimeOffset="\d+"',
+                  'presentationTimeOffset="0"', text)
+    base = html.escape(base_url.rstrip("/") + "/", quote=False)
+    text, count = re.subn(r"(<MPD\b[^>]*>)", rf"\1<BaseURL>{base}</BaseURL>",
+                          text, count=1)
+    if not count:
+        raise RuntimeError("AEBN returned an unreadable stream manifest.")
+    return text
+
+
+def aebn_stream(url):
+    """Return a local DASH manifest path that plays the whole AEBN movie."""
+    movie_url, category = _aebn_movie_url(url)
+    _downloader, Movie, CustomSession, _utils = _import_aebn()
+    session = CustomSession(impersonate="chrome")
+    session.timeout = 30
+    session.headers.update({"User-Agent": _UA})
+    try:
+        movie = Movie(movie_url, session)
+        delivery = session.post(
+            f"https://{category}.aebn.com/{category}/deliver",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+            data=f"movieId={movie.movie_id}&isPreview=true&format=DASH",
+        ).json()
+        manifest_url = delivery["url"]
+        manifest = session.get(manifest_url).content
+    finally:
+        session.close()
+    text = _aebn_full_manifest(
+        manifest, manifest_url.rsplit("/", 1)[0], movie.total_duration_seconds)
+    # One file per movie, overwritten on each play, so nothing piles up.
+    path = os.path.join(tempfile.gettempdir(),
+                        f"blinddl-aebn-{movie.movie_id}.mpd")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
 
 
 def _inspect_aebn(url):
-    category = _aebn_content_category(url)
+    url, category = _aebn_movie_url(url)
     _downloader, Movie, CustomSession, _utils = _import_aebn()
     session = CustomSession(impersonate="chrome")
     session.timeout = 30
@@ -1764,6 +1881,8 @@ async def _collect_search(provider, query, stop, category=CONTENT_STRAIGHT,
         return await asyncio.to_thread(_search_thisvid, query, category)
     if provider.key == "thegay":
         return await asyncio.to_thread(_search_thegay, query, category)
+    if provider.key == "aebn":
+        return await asyncio.to_thread(_search_aebn, query, category)
     if provider.key in _GAY_CATALOG_SEARCH:
         return await asyncio.to_thread(
             _search_gay_catalog, provider.key, query, category)
@@ -2071,11 +2190,18 @@ def _download_aebn(payload, out_dir, progress_cb=None, cancel_event=None):
     """Run the MIT-licensed AEBN downloader without console/file logging."""
     if cancel_event is not None and cancel_event.is_set():
         raise ytdlp_backend.DownloadCancelled()
-    _aebn_content_category(payload["url"])
+    movie_url, _category = _aebn_movie_url(payload["url"])
     Downloader, _movie, _session, aebn_utils = _import_aebn()
     callback_lock = threading.Lock()
 
     class AccessibleDownloader(Downloader):
+        def _init_new_session(self, use_proxies=True):
+            super()._init_new_session(use_proxies)
+            # aebndl seeds a domainless empty ageGated cookie. curl_cffi
+            # 0.17 sends it ahead of the movie page's per-domain "true" one,
+            # and AEBN then answers with its age-verification gate.
+            self.session.cookies.set("ageGated", "true")
+
         def _process_manifest(self, scraped_movie, requires_scene_boundaries):
             super()._process_manifest(scraped_movie, requires_scene_boundaries)
             start = self.start_segment or 0
@@ -2103,7 +2229,8 @@ def _download_aebn(payload, out_dir, progress_cb=None, cancel_event=None):
     # sys.excepthook in Downloader.__init__. A quiet constructor keeps the GUI
     # accessible and avoids global process changes. The lock makes that brief
     # module-level substitution safe with concurrent downloads.
-    def quiet_logger(name, _log_level):
+    # aebndl passes log_level by keyword; accept either form.
+    def quiet_logger(name, log_level=None):
         logger = logging.Logger(f"blinddl.aebn.{name}", logging.CRITICAL)
         logger.addHandler(logging.NullHandler())
         return logger
@@ -2115,7 +2242,7 @@ def _download_aebn(payload, out_dir, progress_cb=None, cancel_event=None):
             aebn_utils.new_logger = quiet_logger
             try:
                 downloader = AccessibleDownloader(
-                    url=payload["url"],
+                    url=movie_url,
                     output_dir=out_dir,
                     work_dir=work_dir,
                     target_height=payload.get("target_height"),
