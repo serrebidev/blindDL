@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import yt_dlp
 from yt_dlp.cookies import CookieLoadError
 
-from . import search_order, transcript, youtube_account
+from . import search_order, transcript, youtube_account, youtube_fast
 from .search_order import ORDER_POPULAR, ORDER_RECENT, ORDER_RELEVANCE
 
 # The audio_format / video_format value meaning "leave the file alone".
@@ -452,6 +452,13 @@ def resolve_stream(url, audio_only=False, cookies_from_browser=None,
     audio and video. Native desktop players cannot combine yt-dlp's separate
     adaptive audio/video URLs themselves.
     """
+    # A YouTube video's audio resolves in one app-client request instead of
+    # a full yt-dlp extraction; anything that cannot falls through to it.
+    if audio_only and fix_stream is None and not http_headers:
+        fast = youtube_fast.audio_url(url)
+        if fast:
+            return fast
+
     # One progressive file, before any adaptive stream of the same audio.
     # A native player is handed a URL and left to open it: given Mixcloud's
     # DASH manifest -- which is what "bestaudio" alone selects there, since
