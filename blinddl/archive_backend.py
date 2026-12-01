@@ -101,7 +101,10 @@ DOWNLOAD_ATTEMPTS = 5
 # Grows with each retry: their servers shed load rather than refuse it, so
 # the wait is what the next attempt is worth having.
 DOWNLOAD_RETRY_WAIT_S = 2.0
-SEARCH_ROWS = 200
+# Asked of the Archive, not shown: rows whose title does not match the query
+# are dropped as noise (full-text hits on descriptions), and at 200 that left
+# a handful. 1000 costs no more time and leaves up to MAX_RESULTS_PER_SOURCE.
+SEARCH_ROWS = 1000
 MAX_RESULTS_PER_SOURCE = 200
 MIN_MATCH_SCORE = 30.0
 

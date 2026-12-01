@@ -30,6 +30,7 @@ Nothing is downloaded by this module. It searches, and it opens a magnet.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import hashlib
 import html
 import os
@@ -142,6 +143,8 @@ SEARCH_TIMEOUT_S = 8.0
 HTTP_TIMEOUT_S = 20
 SEARCH_ROWS = 200
 MAX_RESULTS_PER_SOURCE = 200
+# LimeTorrents lists 39 a page; six pages pass SEARCH_ROWS.
+_LIMETORRENTS_PAGES = 6
 MIN_MATCH_SCORE = 30.0
 
 # Open trackers added to a magnet built from a bare info hash. Without them a
@@ -743,12 +746,24 @@ def search_torrents_csv(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
     It takes no sort either, and answers best-seeded first -- so like apibay
     it is already the answer to "most popular" and nothing else.
     """
-    response = _http().get(TORRENTS_CSV_URL,
-                           params={"q": query, "size": SEARCH_ROWS},
-                           timeout=timeout)
-    response.raise_for_status()
+    # 25 rows a reply whatever size= says; "next" is the cursor for more.
+    docs = []
+    after = None
+    while len(docs) < SEARCH_ROWS:
+        params = {"q": query, "size": SEARCH_ROWS}
+        if after is not None:
+            params["after"] = after
+        response = _http().get(TORRENTS_CSV_URL, params=params,
+                               timeout=timeout)
+        response.raise_for_status()
+        data = response.json()
+        batch = data.get("torrents") or []
+        docs.extend(batch)
+        after = data.get("next")
+        if not batch or after is None:
+            break
     items = []
-    for doc in response.json().get("torrents") or ():
+    for doc in docs[:SEARCH_ROWS]:
         items.append(_item(
             SOURCE_TORRENTS_CSV, doc.get("infohash"), doc.get("name"),
             seeders=_int(doc.get("seeders")),
@@ -781,16 +796,35 @@ def search_limetorrents(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
     `date`. Without one the site uses its own relevance ranking.
     """
     sort = _LIMETORRENTS_SORTS.get(search_order.normalize(order))
-    path = (f"{LIMETORRENTS_URL}/{quote(query)}/{sort}/1/" if sort
-            else f"{LIMETORRENTS_URL}/{quote(query)}/")
-    response = _http().get(path, timeout=timeout)
-    response.raise_for_status()
+    base = f"{LIMETORRENTS_URL}/{quote(query)}/"
+    # 39 rows a page, and only a sorted listing pages at all. Best match
+    # keeps the site's relevance page and adds the most-seeded pages after
+    # it; _rank orders the lot.
+    paths = [] if sort else [base]
+    paths += [f"{base}{sort or 'seeds'}/{page}/"
+              for page in range(1, _LIMETORRENTS_PAGES + 1)]
+    def fetch(path):
+        response = _http().get(path, timeout=timeout)
+        response.raise_for_status()
+        return response.text
+
+    def later(path):
+        try:
+            return fetch(path)
+        except Exception:  # noqa: BLE001 - a later page costs only its rows
+            return ""
+
+    texts = [fetch(paths[0])]
+    with concurrent.futures.ThreadPoolExecutor(len(paths) - 1) as pool:
+        texts += list(pool.map(later, paths[1:]))
     items = []
-    for match in _LIME_ROW_RE.finditer(response.text):
+    seen = set()
+    for match in _LIME_ROW_RE.finditer("".join(texts)):
         cell = match.group("name")
         found = _HASH_RE.search(cell)
-        if not found:
+        if not found or found.group(1).lower() in seen:
             continue
+        seen.add(found.group(1).lower())
         # The row's own page link is the second anchor; the first is the
         # .torrent file on itorrents.
         links = re.findall(r'href="([^"]+)"', cell)
@@ -826,18 +860,26 @@ def search_bitsearch(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
     and because it answers with a hundred rows where either website shows
     twenty. It publishes no magnet, so the info hash builds one.
     """
-    response = _http().get(
-        BITSEARCH_URL,
-        params={
-            "q": query,
-            "sort": _BITSEARCH_SORTS[search_order.normalize(order)],
-            "limit": 100,
-        },
-        timeout=timeout,
-    )
-    response.raise_for_status()
+    docs = []
+    # 100 is its page limit; a second page reaches SEARCH_ROWS.
+    for page in (1, 2):
+        response = _http().get(
+            BITSEARCH_URL,
+            params={
+                "q": query,
+                "sort": _BITSEARCH_SORTS[search_order.normalize(order)],
+                "limit": 100,
+                "page": page,
+            },
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        docs.extend(data.get("results") or ())
+        if not (data.get("pagination") or {}).get("hasNext"):
+            break
     items = []
-    for doc in response.json().get("results") or ():
+    for doc in docs:
         items.append(_item(
             SOURCE_BITSEARCH, doc.get("infohash"), doc.get("title"),
             seeders=_int(doc.get("seeders")),
@@ -875,7 +917,7 @@ def search_knaben(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
             # answer the query. Relevance order comes back by default, and
             # _rank puts the swarm counts in charge from there -- so a wide
             # page is fetched to give it enough matches to choose from.
-            "size": 100,
+            "size": SEARCH_ROWS,
             # Rows its own scanners flagged, and adult material, which has
             # its own engines in blindDL and is off unless asked for.
             "hide_unsafe": True,

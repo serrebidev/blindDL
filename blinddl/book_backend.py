@@ -438,7 +438,10 @@ def search_openlibrary(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
     Archive identifier, so the rows it contributes are downloadable too.
     """
     params = {
-        "q": query,
+        # Filtered by Open Library itself: 200 unfiltered rows held only a
+        # couple of dozen public editions once the rest were dropped below.
+        # A stray bracket would unbalance the group and empty the search.
+        "q": f"({re.sub(r'[()]', ' ', query)}) AND ebook_access:public",
         "limit": SEARCH_ROWS,
         "fields": ("key,title,author_name,first_publish_year,"
                    "number_of_pages_median,ebook_access,ia"),

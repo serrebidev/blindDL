@@ -158,8 +158,17 @@ class DeezerMetadata:
         return tracks
 
     async def search(self, query: str, *, on_progress: ProgressCB | None = None) -> list[Track]:
-        data = await self._get_json("/search/track", params={"q": query})
-        results = data.get("data", [])
+        # Deezer answers 25 by default and at most 100 a page; two pages give
+        # the 200 rows every other blindDL search source answers with.
+        results = []
+        for index in (0, 100):
+            data = await self._get_json(
+                "/search/track",
+                params={"q": query, "limit": 100, "index": index})
+            page = data.get("data", [])
+            results.extend(page)
+            if len(page) < 100 or not data.get("next"):
+                break
         tracks: list[Track] = []
         for item in results:
             try:

@@ -23,6 +23,7 @@ it is not installed; the job then fails with a clear "No module named
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import threading
@@ -313,12 +314,78 @@ def archive_streams(identifier, timeout=HTTP_TIMEOUT_S):
 # -- audiobooker sources ---------------------------------------------------
 
 
+_LIBRIVOX_SEARCH_URL = "https://librivox.org/advanced_search"
+_LIBRIVOX_RESULT = re.compile(
+    r'<h3><a href="(https://librivox\.org/[^"]+)">([^<]+)</a></h3>'
+    r'(?:(?!</li>).)*?class="book-author">(.*?)</p>'
+    r'(?:(?!</li>).)*?archive\.org/(?:compress|download)/([^/"]+)/',
+    re.S)
+# The site's search is paged; four pages is well past what anyone reads.
+_LIBRIVOX_PAGES = 4
+
+
+def _search_librivox(query, timeout=HTTP_TIMEOUT_S):
+    """LibriVox books whose title contains *query*.
+
+    The LibriVox API matches only a whole title or its start, and the
+    ``search=`` parameter audiobooker sends is ignored -- it answers every
+    query with the same catalogue page, so "sherlock" found nothing. The
+    site's own search matches words anywhere in a title, and every result
+    names the Internet Archive item that holds its recording, which is read
+    the same way as any other Archive audiobook.
+    """
+    import concurrent.futures
+
+    def page(number):
+        response = _http().get(
+            _LIBRIVOX_SEARCH_URL,
+            params={"search_form": "advanced", "q": query,
+                    "search_page": number, "sort_order": "catalog_date",
+                    "status": "all", "project_type": "either"},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data.get("results") or "", data.get("pagination") or ""
+
+    results, pagination = page(1)
+    last = max((int(n) for n in re.findall(r'data-page_number="(\d+)"',
+                                            pagination)), default=1)
+    for number in range(2, min(last, _LIBRIVOX_PAGES) + 1):
+        results += page(number)[0]
+    hits = {}
+    for url, title, author, identifier in _LIBRIVOX_RESULT.findall(results):
+        author = re.sub(r"\s+", " ", re.sub(
+            r"<span.*?</span>|<[^>]+>", " ", author, flags=re.S)).strip()
+        hits.setdefault(identifier, (url, html.unescape(title).strip(),
+                                     html.unescape(author)))
+
+    def book(entry):
+        identifier, (url, title, author) = entry
+        try:
+            chapters = archive_streams(identifier)
+        except Exception:  # noqa: BLE001 - one missing item costs one row
+            return None
+        return _item(SOURCE_LIBRIVOX, identifier, title, author, url=url,
+                     streams=[chapter_url for chapter_url, _ in chapters],
+                     chapters=len(chapters))
+
+    entries = list(hits.items())[:MAX_RESULTS_PER_SOURCE]
+    if not entries:
+        return []
+    with concurrent.futures.ThreadPoolExecutor(min(8, len(entries))) as pool:
+        return [item for item in pool.map(book, entries) if item]
+
+
 def search_audiobooker(source, query, timeout=HTTP_TIMEOUT_S):
     """Search one audiobooker source, with its own scoring and dedup."""
     classes = _audiobooker_classes()
     scraper = classes.get(source)
     if scraper is None:
         return []
+    if source == SOURCE_LIBRIVOX:
+        return _search_librivox(query, timeout)
     # _parallel_search rather than the public search(), which does not expose
     # the relevance floor; without it LibriVox's API answers an unmatched
     # query with its default catalog listing.

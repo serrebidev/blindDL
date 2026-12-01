@@ -181,7 +181,7 @@ class AdultProviderTests(unittest.TestCase):
 
         self.assertEqual(items, [])
         self.assertEqual(calls[0][0], "amateur")
-        self.assertEqual(calls[0][1], 1)
+        self.assertEqual(calls[0][1], adult_backend._SEARCH_PAGES)
         self.assertIsNotNone(calls[0][2])
 
     def test_xnxx_uses_native_mode_for_every_content_category(self):
@@ -236,6 +236,24 @@ class AdultProviderTests(unittest.TestCase):
             "https://xhamster.com/videos/example-xh123",
             "Example & title",
         )])
+
+    def test_xhamster_reads_every_card_from_the_page_json(self):
+        # Only the first few cards are in the HTML; the page's JSON holds
+        # all of them and the page count.
+        page = (
+            '<script>window.initials={"searchResult":{"videoThumbProps":['
+            '{"title":"One &amp; Two","pageURL":"https://xhamster.com/videos/a"},'
+            '{"title":"Three","pageURL":"https://xhamster.com/videos/b"},'
+            '{"title":"","pageURL":"https://xhamster.com/videos/c"}]},'
+            '"pagination":{"maxPages":455}};</script>'
+        )
+        videos, last = adult_backend._xhamster_page_items(page)
+
+        self.assertEqual(videos, [
+            ("https://xhamster.com/videos/a", "One & Two"),
+            ("https://xhamster.com/videos/b", "Three"),
+        ])
+        self.assertEqual(last, 455)
 
     def test_provider_without_native_filter_uses_category_term(self):
         query, kwargs = adult_backend._search_parameters(

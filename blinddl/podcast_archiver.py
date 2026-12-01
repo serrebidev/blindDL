@@ -501,7 +501,7 @@ def search_fyyd(query, limit=50, *, get=requests.get,
     query = str(query or "").strip()
     if not query:
         raise RuntimeError("Enter a podcast name to search for.")
-    result_limit = max(1, min(int(limit), 100))
+    result_limit = max(1, min(int(limit), 200))
     response = _request(get, FYYD_SEARCH_URL, params={
         "term": query, "count": result_limit,
     }, timeout=timeout)
@@ -576,7 +576,7 @@ def _directory_identity(feed_url):
     return (parsed.netloc, parsed.path.rstrip("/") or "/", parsed.query)
 
 
-def search_podcasts(query, country="US", limit=50, *, get=requests.get,
+def search_podcasts(query, country="US", limit=200, *, get=requests.get,
                     timeout=DEFAULT_TIMEOUT_S):
     """Search public podcast directories in parallel and merge duplicates."""
     query = str(query or "").strip()

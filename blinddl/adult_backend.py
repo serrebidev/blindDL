@@ -158,35 +158,47 @@ _THEGAY_URL_ALPHABET = (
     "АВСDЕFGHIJKLМNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,~"
 )
 
-# Search URL template (receives the quoted query) and the video-page URL
-# pattern for each directly-parsed gay catalog.
+# Search URL template (receives the quoted query), the video-page URL
+# pattern, and what is appended to the search URL for page N, for each
+# directly-parsed gay catalog.
 _GAY_CATALOG_SEARCH = {
     "gay0day": (
         "https://gay0day.com/search/{}/",
         r"https://gay0day\.com/videos/\d+/[^/]+/?",
+        "{}/",
     ),
     "gayporno": (
         "https://www.gayporno.fm/search/{}",
         r"https://www\.gayporno\.fm/[^/]+_\d+\.html",
+        "?page={}",
     ),
     "gayfuckporn": (
         "https://www.gayfuckporn.com/s.php?search={}",
         r"https://www\.gayfuckporn\.com/[^/]+/\d+\.html",
+        "&page={}",
     ),
     "icegay": (
         "https://www.icegay.tv/search/{}",
         r"https://www\.icegay\.tv/movies/\d+/[^/]+",
+        "?page={}",
     ),
     "machotube": (
         "https://www.machotube.tv/search/{}",
         r"https://www\.machotube\.tv/movies/\d+/[^/]+",
+        "?page={}",
     ),
     "homo": (
         "https://homo.xxx/search/{}/",
         r"https://homo\.xxx/videos/\d+/",
+        "{}/",
     ),
 }
 
+
+# Search result pages each wrapper may walk. Their pages hold 20-40 videos, so
+# one page left most sites near 30 results; the iterators are lazy and the
+# drain stops at MAX_RESULTS_PER_SITE, so pages past that are never fetched.
+_SEARCH_PAGES = 10
 
 # All repositories explicitly named unofficial-api-for-* on the upstream
 # account as of 2026-08-02, plus ThisVid through yt-dlp and native public-page
@@ -235,7 +247,7 @@ PROVIDERS = {
         ),
         Provider(
             "hqporner", "HQPorner", "hqporner_api", ("hqporner.com",),
-            "search_videos", {"pages": 1, "load_html": False},
+            "search_videos", {"pages": _SEARCH_PAGES, "load_html": False},
             "DownloadConfigRAW", search_categories=(CONTENT_STRAIGHT,),
         ),
         Provider(
@@ -271,17 +283,17 @@ PROVIDERS = {
         ),
         Provider(
             "pornhub", "Pornhub", "pornhub_api", ("pornhub.com",),
-            "search_videos", {"pages": 1, "load_html": False,
+            "search_videos", {"pages": _SEARCH_PAGES, "load_html": False,
                               "load_api": True},
         ),
         Provider(
             "porntrex", "Porntrex", "porntrex_api", ("porntrex.com",),
-            "search", {"pages": 1, "load_html": False},
+            "search", {"pages": _SEARCH_PAGES, "load_html": False},
             "DownloadConfigRAW",
         ),
         Provider(
             "redtube", "RedTube", "redtube_api", ("redtube.com",),
-            "search", {"pages": 1, "load_html": False},
+            "search", {"pages": _SEARCH_PAGES, "load_html": False},
         ),
         Provider(
             "sex", "Sex.com (archived)", "sex_api", ("sex.com",),
@@ -306,30 +318,30 @@ PROVIDERS = {
         ),
         Provider(
             "tube8", "Tube8", "tube8_api", ("tube8.com",),
-            "search", {"pages": 1, "load_html": False},
+            "search", {"pages": _SEARCH_PAGES, "load_html": False},
         ),
         Provider(
             "xfreehd", "XFreeHD", "xfreehd_api", ("xfreehd.com",),
-            "search", {"pages": 1, "load_html": False},
+            "search", {"pages": _SEARCH_PAGES, "load_html": False},
             "DownloadConfigRAW",
         ),
         Provider(
             "xhamster", "xHamster", "xhamster_api", ("xhamster.com",),
-            "search_videos", {"pages": 1, "load_html": False,
+            "search_videos", {"pages": _SEARCH_PAGES, "load_html": False,
                               "minimum_quality": "720p"},
         ),
         Provider(
             "xnxx", "XNXX", "xnxx_api", ("xnxx.com",),
-            "search_videos", {"pages": 1, "load_html": False},
+            "search_videos", {"pages": _SEARCH_PAGES, "load_html": False},
         ),
         Provider(
             "xvideos", "XVideos", "xvideos_api",
             ("xvideos.com", "xvideos2.com"),
-            "search", {"pages": 1, "load_html": False},
+            "search", {"pages": _SEARCH_PAGES, "load_html": False},
         ),
         Provider(
             "youporn", "YouPorn", "youporn_api", ("youporn.com",),
-            "search_videos", {"pages": 1, "fetch_html": True},
+            "search_videos", {"pages": _SEARCH_PAGES, "fetch_html": True},
         ),
     )
 }
@@ -815,6 +827,56 @@ class _GaySearchParser(HTMLParser):
                 self.items.append((url, title))
 
 
+def _later_pages(fetch, last, page_size):
+    """Fetch pages 2.. side by side, enough for MAX_RESULTS_PER_SITE.
+
+    *last* is the site's own last page number. A page that fails comes back
+    empty, costing its own rows rather than the whole search.
+    """
+    wanted = min(last, -(-MAX_RESULTS_PER_SITE // page_size))
+    if wanted < 2:
+        return []
+
+    def safe(number):
+        try:
+            return fetch(number)
+        except Exception:  # noqa: BLE001 - one page cannot sink the search
+            return ""
+
+    with concurrent.futures.ThreadPoolExecutor(wanted - 1) as pool:
+        return list(pool.map(safe, range(2, wanted + 1)))
+
+
+_XHAMSTER_PAGE_SIZE = 46
+
+
+def _xhamster_page_items(text):
+    """``(videos, last page)`` from one xHamster search page.
+
+    Only the first few cards are in the HTML; the rest of the page comes
+    from the ``window.initials`` JSON the site renders from.
+    """
+    match = re.search(r"window\.initials\s*=\s*", text)
+    if match is not None:
+        try:
+            data = json.JSONDecoder().raw_decode(text, match.end())[0]
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            result = data.get("searchResult") or {}
+            videos = [
+                (thumb["pageURL"], html.unescape(str(thumb["title"])).strip())
+                for thumb in result.get("videoThumbProps") or ()
+                if thumb.get("pageURL") and thumb.get("title")
+            ]
+            pagination = data.get("pagination") or {}
+            return videos, int(pagination.get("maxPages") or 1)
+    parser = _XHamsterSearchParser()
+    parser.feed(text)
+    parser.close()
+    return parser.items, 1
+
+
 def _search_xhamster_fallback(query, category, order=ORDER_RELEVANCE):
     from curl_cffi.requests import Session
 
@@ -830,17 +892,26 @@ def _search_xhamster_fallback(query, category, order=ORDER_RELEVANCE):
     url = (
         "https://xhamster.com/" + XHAMSTER_CONTENT_PATHS[category]
         + quote(categorized_query, safe="")
-        + "?" + urlencode(params, doseq=True)
     )
-    session = Session(impersonate="chrome")
-    try:
-        response = session.get(url, headers={"User-Agent": _UA}, timeout=30)
-        response.raise_for_status()
-        parser = _XHamsterSearchParser()
-        parser.feed(response.text)
-        parser.close()
-    finally:
-        session.close()
+
+    def page(number):
+        # One session per call: pages are fetched on separate threads.
+        session = Session(impersonate="chrome")
+        try:
+            response = session.get(
+                url, params=dict(params, page=number) if number > 1 else params,
+                headers={"User-Agent": _UA}, timeout=30)
+            response.raise_for_status()
+            return response.text
+        finally:
+            session.close()
+
+    videos, last = _xhamster_page_items(page(1))
+    for text in _later_pages(page, last, _XHAMSTER_PAGE_SIZE):
+        videos += _xhamster_page_items(text)[0]
+    seen = set()
+    videos = [video for video in videos
+              if video[0] not in seen and not seen.add(video[0])]
     return [
         {
             "id": f"adult:xhamster:{video_url}",
@@ -854,7 +925,7 @@ def _search_xhamster_fallback(query, category, order=ORDER_RELEVANCE):
             "url": video_url,
             "adult_category": category,
         }
-        for video_url, title in parser.items[:MAX_RESULTS_PER_SITE]
+        for video_url, title in videos[:MAX_RESULTS_PER_SITE]
     ]
 
 
@@ -892,17 +963,34 @@ def _search_gay_catalog(key, query, category):
     """Search a directly-parsed gay-only catalog for titled video cards."""
     categorized_query, _kwargs = _search_parameters(
         PROVIDERS[key], query, category)
-    search_url, url_pattern = _GAY_CATALOG_SEARCH[key]
+    search_url, url_pattern, page_suffix = _GAY_CATALOG_SEARCH[key]
     parsed = urlparse(search_url.format(""))
     base_url = f"{parsed.scheme}://{parsed.netloc}/"
-    response = requests.get(
-        search_url.format(quote(categorized_query, safe="")),
-        headers={"User-Agent": _UA},
-        timeout=30,
-    )
-    response.raise_for_status()
+    if key == "homo":
+        # HomoXXX answers 403 to an encoded space; its own links use hyphens.
+        categorized_query = categorized_query.replace(" ", "-")
+    first_url = search_url.format(quote(categorized_query, safe=""))
+
+    def page(number):
+        response = requests.get(
+            first_url + (page_suffix.format(number) if number > 1 else ""),
+            headers={"User-Agent": _UA},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.text
+
+    first = page(1)
     parser = _GaySearchParser(url_pattern, base_url)
-    parser.feed(response.text)
+    parser.feed(first)
+    on_first = len(parser.items)
+    # The pager's highest link where the site has one; sites that load more
+    # by script have none, and get a second page when the first was full.
+    pager = re.escape(urlparse(first_url).path.rstrip("/")) + r"[/?&][^\"']*?(\d+)/?[\"']"
+    numbers = [int(n) for n in re.findall(pager, first)]
+    last = max(numbers, default=2 if on_first >= 50 else 1)
+    for text in _later_pages(page, last, max(on_first, 1)):
+        parser.feed(text)
     parser.close()
     return [
         {
@@ -1023,15 +1111,29 @@ def _inspect_mymusclevideo_playlist(url, cookies_from_browser="",
 def _search_thisvid(query, category):
     categorized_query, _kwargs = _search_parameters(
         PROVIDERS["thisvid"], query, category)
-    response = requests.get(
-        urljoin("https://thisvid.com/", THISVID_CONTENT_PATHS[category]),
-        params={"q": categorized_query},
-        headers={"User-Agent": _UA},
-        timeout=30,
-    )
-    response.raise_for_status()
+    path = THISVID_CONTENT_PATHS[category]
+
+    def page(number):
+        response = requests.get(
+            urljoin("https://thisvid.com/",
+                    path + (f"{number}/" if number > 1 else "")),
+            params={"q": categorized_query},
+            headers={"User-Agent": _UA},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.text
+
+    first = page(1)
     parser = _ThisVidSearchParser()
-    parser.feed(response.text)
+    parser.feed(first)
+    # ThisVid lists 24 a page and links its last page, /male/8900/?q=...
+    last = max((int(n) for n in re.findall(
+        rf"/{re.escape(path)}(\d+)/\?q=", first)), default=1)
+    # Private videos are skipped, so later pages can hold fewer than the
+    # first; asking for a third more pages makes up the difference.
+    for text in _later_pages(page, last, max(len(parser.items) * 3 // 4, 1)):
+        parser.feed(text)
     parser.close()
     return [
         {
@@ -1239,18 +1341,7 @@ def _search_aebn(query, category):
     # filler movies rather than an empty page.
     last = max((int(n) for n in re.findall(
         rf"/{category}/search/movies/page/(\d+)", first)), default=1)
-    wanted = min(last, -(-MAX_RESULTS_PER_SITE // _AEBN_PAGE_SIZE))
-    def later_page(number):
-        # A later page failing costs its 36 rows, not the whole search.
-        try:
-            return page(number)
-        except requests.RequestException:
-            return ""
-
-    pages = [first]
-    if wanted > 1:
-        with concurrent.futures.ThreadPoolExecutor(wanted - 1) as pool:
-            pages += list(pool.map(later_page, range(2, wanted + 1)))
+    pages = [first, *_later_pages(page, last, _AEBN_PAGE_SIZE)]
     items = []
     seen = set()
     for path, _cat, movie_id, title in _AEBN_SEARCH_CARD.findall(
@@ -1965,8 +2056,8 @@ def search(query, timeout_s=30.0, on_site=None, stop=None, sources=None,
 
     Returns ``(items, answered, asked)`` with the same contract as
     :func:`musicdl_backend.search`.  Slow sites may report later through
-    ``on_site``. Every selected provider starts immediately; nested work inside
-    current API wrappers is kept to one page and one item at a time.
+    ``on_site``. Every selected provider starts immediately; each wrapper walks
+    its result pages one at a time until it has MAX_RESULTS_PER_SITE.
 
     ``order`` is one of :mod:`search_order`'s constants.  A provider whose
     own search cannot sort that way returns its relevance ranking, and these
