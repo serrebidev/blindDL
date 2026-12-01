@@ -89,7 +89,7 @@ class DownloadReport:
 
 '''HLSDownloader'''
 class HLSDownloader:
-    def __init__(self, output_dir: str = "downloads", proxies: Optional[Dict[str, str]] = None, headers: Optional[Dict[str, str]] = None, cookies: Optional[Dict[str, str]] = None, timeout: Tuple[float, float] = (10.0, 30.0), verify_tls: bool = True, concurrency: int = 16, backoff_base: float = 0.6,
+    def __init__(self, output_dir: str = "downloads", proxies: Optional[Dict[str, str]] = None, headers: Optional[Dict[str, str]] = None, cookies: Optional[Dict[str, str]] = None, timeout: Tuple[float, float] = (10.0, 30.0), verify_tls: bool = True, concurrency: int = 16, backoff_base: float = 0.6, 
                  max_retries: int = 8, backoff_cap: float = 10.0, chunk_size: int = 1024 * 256, strict_key_length: bool = False, logger_handle: Optional[LoggerHandle] = None, disable_print: bool = False, request_overrides: Optional[Dict[str, Any]] = None, ffmpeg_path: Optional[str] = None) -> None:
         self.output_dir = os.path.abspath(output_dir); IOUtils.touchdir(self.output_dir)
         self.proxies = proxies or {}

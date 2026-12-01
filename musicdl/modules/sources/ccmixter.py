@@ -11,9 +11,11 @@ import copy
 import xml.etree.ElementTree as ET
 from contextlib import suppress
 from .base import BaseMusicClient
+from typing_extensions import Unpack
 from pathvalidate import sanitize_filepath
 from ..utils.hosts import CCMIXTER_MUSIC_HOSTS
 from urllib.parse import urlencode, urlparse, parse_qs
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from rich.progress import Progress, TextColumn, BarColumn, TimeRemainingColumn, MofNCompleteColumn
 from ..utils import legalizestring, usesearchheaderscookies, useparseheaderscookies, hostmatchessuffix, obtainhostname, resp2json, safeextractfromdict, IOUtils, SongInfo, AudioLinkTester, SongInfoUtils
 
@@ -21,7 +23,7 @@ from ..utils import legalizestring, usesearchheaderscookies, useparseheaderscook
 '''CCMixterMusicClient'''
 class CCMixterMusicClient(BaseMusicClient):
     source = 'CCMixterMusicClient'
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(CCMixterMusicClient, self).__init__(**kwargs)
         self.default_search_headers = {"accept": "application/xspf+xml, application/xml, text/xml, */*", "referer": "https://ccmixter.org/", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"}
         self.default_download_headers = {"referer": "https://ccmixter.org/", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"}
@@ -68,8 +70,8 @@ class CCMixterMusicClient(BaseMusicClient):
             download_url_status: dict = self.audio_link_tester.test(url=search_result['download_url'], request_overrides=request_overrides, renew_session=True)
             with suppress(Exception): duration_in_secs = 0; duration_in_secs = int(float(search_result.get('duration') or 0))
             song_info = SongInfo(
-                raw_data={'search': search_result, 'download': {}, 'lyric': {}}, source=self.source, song_name=legalizestring(search_result.get('title')), singers=legalizestring(search_result.get('creator')), album=legalizestring(search_result.get('album')), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'],
-                file_size=download_url_status['file_size'], identifier=str(song_id), duration_s=duration_in_secs, duration=SongInfoUtils.seconds2hms(duration_in_secs), lyric='NULL', cover_url=search_result.get('cover_url'), download_url=download_url_status['download_url'], download_url_status=download_url_status,
+                raw_data={'search': search_result, 'download': {}, 'lyric': {}}, source=self.source, song_name=legalizestring(search_result.get('title')), singers=legalizestring(search_result.get('creator')), album=legalizestring(search_result.get('album')), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], 
+                file_size=download_url_status['file_size'], identifier=str(song_id), duration_s=duration_in_secs, duration=SongInfoUtils.seconds2hms(duration_in_secs), lyric='NULL', cover_url=search_result.get('cover_url'), download_url=download_url_status['download_url'], download_url_status=download_url_status, 
             )
         # return
         return song_info

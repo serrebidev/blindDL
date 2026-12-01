@@ -284,8 +284,11 @@ class InteractiveVerificationTests(unittest.TestCase):
         self.assertIs(afkarxyz.CommunityClientBase.runbrowserverification,
                       blocked)
         self.assertIs(tidalutils.TidalTvSession.auth, blocked)
-        self.assertIs(youtubeutils.defaultoauthverifier, blocked)
-        self.assertIs(youtubeutils.defaultpotokenverifier, blocked)
+        # musicdl 2.14 dropped these two prompts; absent is as safe as blocked.
+        self.assertIs(getattr(youtubeutils, "defaultoauthverifier", blocked),
+                      blocked)
+        self.assertIs(getattr(youtubeutils, "defaultpotokenverifier", blocked),
+                      blocked)
 
     def test_sources_keep_one_http_session_instead_of_three_per_request(self):
         # musicdl rebuilt its session, and one for each of its two link

@@ -13,9 +13,10 @@ import hashlib
 from pathlib import Path
 from typing import Callable
 from contextlib import suppress
-from .base import BaseMusicClient
 from rich.progress import Progress
 from bs4 import BeautifulSoup, Tag
+from typing_extensions import Unpack
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from itertools import dropwhile, islice, takewhile, chain
 from ..utils import legalizestring, usesearchheaderscookies, SongInfo
 from urllib.parse import urlencode, urljoin, urlparse, unquote, parse_qs
@@ -31,7 +32,7 @@ class OpenGameArtMusicClient(BaseMusicClient):
     LOSSY_EXTS = {".opus", ".ogg", ".oga", ".m4a", ".mp3"}
     AUDIO_EXTS = {".flac", ".wav", ".aiff", ".aif", ".opus", ".ogg", ".oga", ".m4a", ".mp3", ".mid", ".midi", ".mod", ".xm", ".it", ".s3m"}
     BASE_QUALITY_SCORE = {".flac": 100, ".wav": 95, ".aiff": 95, ".aif": 95, ".opus": 82, ".ogg": 78, ".oga": 78, ".m4a": 74, ".mp3": 70, ".xm": 45, ".it": 43, ".mod": 40, ".s3m": 40, ".mid": 25, ".midi": 25, ".zip": 10, ".7z": 10, ".rar": 10}
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(OpenGameArtMusicClient, self).__init__(**kwargs)
         self.default_search_headers = {"User-Agent": "Mozilla/5.0 OGA-Music-Search/1.0"}
         self.default_download_headers = {"User-Agent": "Mozilla/5.0 OGA-Music-Search/1.0"}
@@ -72,13 +73,13 @@ class OpenGameArtMusicClient(BaseMusicClient):
             (resp := self.get(page_url, **request_overrides)).raise_for_status(); soup = BeautifulSoup(resp.text, "lxml")
             lines = [normalize_func(x) for x in soup.get_text("\n", strip=True).splitlines() if normalize_func(x)]
             download_result = {
-                'song_name': search_result["song_name"], 'artist': value_after_func(lines, "Author:"), 'licenses': block_after_func(lines, "License(s):", stop_labels=["Collections:", "Favorites:", "Preview:", "File(s):", "Tags:", "Copyright/Attribution Notice:", "Log in or register to post comments"]), 'collections': block_after_func(lines, "Collections:", stop_labels=["Favorites:", "Preview:", "File(s):", "Tags:", "Copyright/Attribution Notice:", "Log in or register to post comments"]) or [''],
+                'song_name': search_result["song_name"], 'artist': value_after_func(lines, "Author:"), 'licenses': block_after_func(lines, "License(s):", stop_labels=["Collections:", "Favorites:", "Preview:", "File(s):", "Tags:", "Copyright/Attribution Notice:", "Log in or register to post comments"]), 'collections': block_after_func(lines, "Collections:", stop_labels=["Favorites:", "Preview:", "File(s):", "Tags:", "Copyright/Attribution Notice:", "Log in or register to post comments"]) or [''], 
                 'tags': block_after_func(lines, "Tags:", stop_labels=["License(s):", "Collections:", "Favorites:", "Preview:", "File(s):", "Copyright/Attribution Notice:", "Log in or register to post comments"]), 'attribution_lines': block_after_func(lines, "Copyright/Attribution Notice:", stop_labels=["File(s):", "Log in or register to post comments", "Comments"]), 'files': find_files_func(soup, page_url),
             }
             download_url_status: dict = self.audio_link_tester.test(url=choose_best_file_func(download_result['files'])['url'], request_overrides=request_overrides, renew_session=True)
             song_info = SongInfo(
-                raw_data={'search': search_result, 'download': download_result, 'lyric': {}}, source=self.source, song_name=legalizestring(download_result['song_name']), singers=legalizestring(download_result.get('artist')), album=legalizestring(download_result['collections'][0]), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'],
-                file_size=download_url_status['file_size'], identifier=extract_file_id_from_download_url_func(download_url_status['download_url']), duration_s=None, duration='-:-:-', lyric=None, cover_url=None, download_url=download_url_status['download_url'], download_url_status=download_url_status,
+                raw_data={'search': search_result, 'download': download_result, 'lyric': {}}, source=self.source, song_name=legalizestring(download_result['song_name']), singers=legalizestring(download_result.get('artist')), album=legalizestring(download_result['collections'][0]), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], 
+                file_size=download_url_status['file_size'], identifier=extract_file_id_from_download_url_func(download_url_status['download_url']), duration_s=None, duration='-:-:-', lyric=None, cover_url=None, download_url=download_url_status['download_url'], download_url_status=download_url_status, 
             )
         # return
         return song_info

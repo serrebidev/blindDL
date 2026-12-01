@@ -13,10 +13,11 @@ import base64
 import tempfile
 from pathlib import Path
 from contextlib import suppress
-from .base import BaseMusicClient
+from typing_extensions import Unpack
 from pathvalidate import sanitize_filepath
 from ..utils.hosts import TIDAL_MUSIC_HOSTS
 from urllib.parse import urlencode, urlparse, parse_qs
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from rich.progress import Progress, TextColumn, BarColumn, TimeRemainingColumn, MofNCompleteColumn
 from ..utils.tidalutils import TIDALMusicClientUtils, SearchResult, SessionStorage, Track, TidalTvSession, StreamUrl, Artist
 from ..utils import legalizestring, resp2json, usesearchheaderscookies, usedownloadheaderscookies, safeextractfromdict, useparseheaderscookies, hostmatchessuffix, obtainhostname, cleanlrc, SongInfo, SongInfoUtils, IOUtils, AudioLinkTester
@@ -25,7 +26,7 @@ from ..utils import legalizestring, resp2json, usesearchheaderscookies, usedownl
 '''TIDALMusicClient'''
 class TIDALMusicClient(BaseMusicClient):
     source = 'TIDALMusicClient'
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(TIDALMusicClient, self).__init__(**kwargs)
         assert self.default_search_cookies or self.default_download_cookies or self.default_parse_cookies, f'cookies are not configured, so TIDAL is unavailable, refer to "https://musicdl.readthedocs.io/en/latest/Clients.html#tidalmusicclient-built-in-premium-account".'
         TIDALMusicClientUtils.SESSION_STORAGE = SessionStorage(**(self.default_search_cookies or self.default_download_cookies or self.default_parse_cookies))
@@ -96,11 +97,11 @@ class TIDALMusicClient(BaseMusicClient):
         else:
             for music_quality in TIDALMusicClientUtils.MUSIC_QUALITIES:
                 with suppress(Exception): download_url, stream_resp = None, None; download_url, stream_resp = TIDALMusicClientUtils.getstreamurl(song_id, quality=music_quality[1], apply_thirdpart_apis=(not self.tidal_tv_session.isvipaccount(request_overrides=request_overrides)), request_overrides=request_overrides)
-                if not download_url or not stream_resp or not hasattr(download_url, 'url'): continue
+                if not download_url or not stream_resp or not hasattr(download_url, 'url'): continue 
                 download_url_status: dict = self.audio_link_tester.test(url=download_url.url, request_overrides=request_overrides, renew_session=True)
                 if (download_url_status['ext'] in {'NULL'}) or (TIDALMusicClientUtils.getexpectedextension(download_url).removeprefix('.') in {'flac'}): download_url_status['ext'] = TIDALMusicClientUtils.getexpectedextension(download_url).removeprefix('.')
                 song_info = SongInfo(
-                    raw_data={'search': search_result, 'download': stream_resp, 'lyric': {}, 'quality': music_quality}, source=self.source, song_name=legalizestring(search_result.title), singers=legalizestring(', '.join([str(singer.name) for singer in (search_result.artists or []) if isinstance(singer, Artist)])), album=legalizestring(search_result.album.title),
+                    raw_data={'search': search_result, 'download': stream_resp, 'lyric': {}, 'quality': music_quality}, source=self.source, song_name=legalizestring(search_result.title), singers=legalizestring(', '.join([str(singer.name) for singer in (search_result.artists or []) if isinstance(singer, Artist)])), album=legalizestring(search_result.album.title), 
                     ext=download_url_status['ext'], file_size_bytes='HLS', file_size='HLS', identifier=search_result.id, duration_s=search_result.duration, duration=SongInfoUtils.seconds2hms(search_result.duration), lyric=None, cover_url=TIDALMusicClientUtils.getcoverurl(search_result.album.cover), download_url=download_url, download_url_status=download_url_status,
                 )
                 if song_info.with_valid_download_url and song_info.ext in AudioLinkTester.VALID_AUDIO_EXTS: break

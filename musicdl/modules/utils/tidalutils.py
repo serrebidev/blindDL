@@ -494,7 +494,7 @@ class TidalMobileSession(TidalSession):
         self.access_token = resp.json()["access_token"]
         self.expires = datetime.now() + timedelta(seconds=resp.json()["expires_in"])
         if "refresh_token" in resp.json(): self.refresh_token = resp.json()["refresh_token"]
-
+        
 
 '''TidalTvSession'''
 class TidalTvSession(TidalSession):

@@ -3,12 +3,12 @@
 This directory contains musicdl from:
 
 - Upstream: https://github.com/CharlesPikachu/musicdl
-- Commit: `485edb58487d4393f6aba5addefb6e24b1aac652`
-- Commit date: 2026-08-11
-- Upstream version: 2.13.6
+- Commit: `e204b2e2c3592d577b8e8443a407a2819dc07882`
+- Commit date: 2026-11-19
+- Upstream version: 2.14.2
 - License: PolyForm Noncommercial License 1.0.0 (see `LICENSE`)
 
-blindDL vendors this revision because upstream 2.13.6 and current Git HEAD pin
+blindDL vendors this revision because upstream pins
 `cryptography>=46.0.5,<47`, while that line has published security advisories.
 The application instead declares and tests `cryptography>=50,<51`; no musicdl
 source code is modified for that compatibility change.
@@ -33,7 +33,6 @@ for its token pool and answers with no results when that pool is unreachable.
 
 ## Local fixes
 
-Qingting and Ximalaya search now initialize their search type before creating
-the progress task. Offline regression tests cover album and track searches.
-
-Silent logging now closes each appended log file, preventing file-handle leaks.
+The Qingting/Ximalaya search-type fix and the Node.js lookup fix are upstream
+now. Still local: a single-thread search path in `sources/base.py`, and silent
+logging now closes each appended log file, preventing file-handle leaks.

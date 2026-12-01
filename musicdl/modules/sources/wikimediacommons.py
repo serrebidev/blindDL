@@ -13,15 +13,16 @@ import string
 from contextlib import suppress
 from rich.progress import Progress
 from collections.abc import Callable
-from ..sources import BaseMusicClient
+from typing_extensions import Unpack
 from urllib.parse import urlencode, urlparse, parse_qs
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from ..utils import legalizestring, usesearchheaderscookies, resp2json, safeextractfromdict, SongInfo, AudioLinkTester, SongInfoUtils
 
 
 '''WikimediaCommonsMusicClient'''
 class WikimediaCommonsMusicClient(BaseMusicClient):
     source = 'WikimediaCommonsMusicClient'
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(WikimediaCommonsMusicClient, self).__init__(**kwargs)
         self.default_search_headers = {"accept": "application/json", "referer": "https://commons.wikimedia.org/", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"}
         self.default_download_headers = {"referer": "https://commons.wikimedia.org/", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"}
@@ -32,7 +33,7 @@ class WikimediaCommonsMusicClient(BaseMusicClient):
         # init
         rule, request_overrides = rule or {}, request_overrides or {}
         (default_rule := {
-            'action': 'query', 'generator': 'search', 'gsrsearch': f'{keyword} filetype:audio', 'gsrnamespace': 6, 'gsrlimit': self.search_size_per_page, 'gsroffset': 0,
+            'action': 'query', 'generator': 'search', 'gsrsearch': f'{keyword} filetype:audio', 'gsrnamespace': 6, 'gsrlimit': self.search_size_per_page, 'gsroffset': 0, 
             'prop': 'imageinfo', 'iiprop': 'url|size|mime|extmetadata', 'iiurlwidth': 500, 'format': 'json', 'formatversion': 2, 'origin': '*',
         }).update(rule)
         # construct search urls
@@ -58,8 +59,8 @@ class WikimediaCommonsMusicClient(BaseMusicClient):
             title = (ext_meta_data := extract_ext_meta_data_func(image_info)).get('ObjectName') or ext_meta_data.get('ImageDescription') or str(search_result.get('title', '')).removeprefix('File:')
             singer = ext_meta_data.get('Artist') or ext_meta_data.get('Credit') or ext_meta_data.get('Author') or ext_meta_data.get('Attribution')
             song_info = SongInfo(
-                raw_data={'search': search_result, 'download': {}, 'lyric': {}}, source=self.source, song_name=legalizestring(os.path.splitext(str(title))[0]), singers=legalizestring(singer), album=legalizestring(ext_meta_data.get('Collection') or ext_meta_data.get('Categories') or 'Wikimedia Commons'), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'],
-                identifier=str(search_result.get('pageid') or ''.join(random.choices(string.ascii_letters + string.digits, k=10))), duration_s=image_info.get('duration'), duration=SongInfoUtils.seconds2hms(image_info.get('duration')), lyric='NULL', cover_url=image_info.get('thumburl'), download_url=download_url_status['download_url'], download_url_status=download_url_status,
+                raw_data={'search': search_result, 'download': {}, 'lyric': {}}, source=self.source, song_name=legalizestring(os.path.splitext(str(title))[0]), singers=legalizestring(singer), album=legalizestring(ext_meta_data.get('Collection') or ext_meta_data.get('Categories') or 'Wikimedia Commons'), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'], 
+                identifier=str(search_result.get('pageid') or ''.join(random.choices(string.ascii_letters + string.digits, k=10))), duration_s=image_info.get('duration'), duration=SongInfoUtils.seconds2hms(image_info.get('duration')), lyric='NULL', cover_url=image_info.get('thumburl'), download_url=download_url_status['download_url'], download_url_status=download_url_status, 
             )
         # return
         return song_info

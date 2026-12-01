@@ -13,12 +13,13 @@ from functools import reduce
 from itertools import product
 from bs4 import BeautifulSoup
 from contextlib import suppress
-from .base import BaseMusicClient
 from Cryptodome.Cipher import DES
+from typing_extensions import Unpack
 from Cryptodome.Util.Padding import unpad
 from pathvalidate import sanitize_filepath
 from ..utils.hosts import JIOSAAVN_MUSIC_HOSTS
 from urllib.parse import urlencode, urlparse, parse_qs
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from rich.progress import Progress, TextColumn, BarColumn, TimeRemainingColumn, MofNCompleteColumn
 from ..utils import legalizestring, resp2json, usesearchheaderscookies, safeextractfromdict, hostmatchessuffix, obtainhostname, useparseheaderscookies, SongInfo, AudioLinkTester, IOUtils, SongInfoUtils
 
@@ -27,7 +28,7 @@ from ..utils import legalizestring, resp2json, usesearchheaderscookies, safeextr
 class JioSaavnMusicClient(BaseMusicClient):
     source = 'JioSaavnMusicClient'
     MUSIC_QUALITIES = ('320', '160', '96', '48', '12')
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(JioSaavnMusicClient, self).__init__(**kwargs)
         self.default_search_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", "Accept": "application/json", "Content-Type": "application/json"}
         self.default_parse_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", "Accept": "application/json", "Content-Type": "application/json"}
@@ -73,8 +74,8 @@ class JioSaavnMusicClient(BaseMusicClient):
                 duration_in_secs = int(float(safeextractfromdict(download_result, [song_id, 'duration'], 0) or 0))
                 download_url_status: dict = self.audio_link_tester.test(url=download_url, request_overrides=request_overrides, renew_session=True)
                 song_info = SongInfo(
-                    raw_data={'search': search_result, 'download': download_result, 'lyric': {}}, source=self.source, song_name=legalizestring(safeextractfromdict(download_result, [song_id, 'song'], None)), singers=legalizestring(safeextractfromdict(download_result, [song_id, 'singers'], None) or safeextractfromdict(download_result, [song_id, 'primary_artists'], None)), album=legalizestring(safeextractfromdict(download_result, [song_id, 'album'], None)),
-                    ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'], identifier=song_id, duration_s=duration_in_secs, duration=SongInfoUtils.seconds2hms(duration_in_secs), lyric=None, cover_url=safeextractfromdict(download_result, [song_id, 'image'], None), download_url=download_url_status['download_url'], download_url_status=download_url_status,
+                    raw_data={'search': search_result, 'download': download_result, 'lyric': {}}, source=self.source, song_name=legalizestring(safeextractfromdict(download_result, [song_id, 'song'], None)), singers=legalizestring(safeextractfromdict(download_result, [song_id, 'singers'], None) or safeextractfromdict(download_result, [song_id, 'primary_artists'], None)), album=legalizestring(safeextractfromdict(download_result, [song_id, 'album'], None)), 
+                    ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'], identifier=song_id, duration_s=duration_in_secs, duration=SongInfoUtils.seconds2hms(duration_in_secs), lyric=None, cover_url=safeextractfromdict(download_result, [song_id, 'image'], None), download_url=download_url_status['download_url'], download_url_status=download_url_status, 
                 )
                 if song_info.with_valid_download_url and song_info.ext in AudioLinkTester.VALID_AUDIO_EXTS: break
         if not song_info.with_valid_download_url or song_info.ext not in AudioLinkTester.VALID_AUDIO_EXTS: return song_info

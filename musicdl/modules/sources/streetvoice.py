@@ -12,10 +12,10 @@ import time
 from pathlib import Path
 from bs4 import BeautifulSoup
 from contextlib import suppress
-from .base import BaseMusicClient
-from rich.progress import Progress
+from typing_extensions import Unpack
 from pathvalidate import sanitize_filepath
 from ..utils.hosts import STREETVOICE_MUSIC_HOSTS
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from urllib.parse import urlencode, urljoin, urlparse, urlsplit, urlunsplit, parse_qs
 from rich.progress import Progress, TextColumn, BarColumn, TimeRemainingColumn, MofNCompleteColumn
 from ..utils import legalizestring, resp2json, usesearchheaderscookies, safeextractfromdict, useparseheaderscookies, obtainhostname, hostmatchessuffix, cleanlrc, SongInfo, IOUtils, SongInfoUtils
@@ -24,7 +24,7 @@ from ..utils import legalizestring, resp2json, usesearchheaderscookies, safeextr
 '''StreetVoiceMusicClient'''
 class StreetVoiceMusicClient(BaseMusicClient):
     source = 'StreetVoiceMusicClient'
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(StreetVoiceMusicClient, self).__init__(**kwargs)
         self.default_search_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0", "Referer": "https://www.streetvoice.cn/", "x-requested-with": "XMLHttpRequest"}
         if self.default_search_cookies: self.default_search_headers['X-Csrftoken'] = self.default_search_cookies['csrf-token']
@@ -64,7 +64,7 @@ class StreetVoiceMusicClient(BaseMusicClient):
             download_url_status = {'ok': False, 'ext': Path(urlparse(str(download_url)).path).suffixes[-2].lstrip("."), 'file_size_bytes': 'HLS', 'file_size': 'HLS', 'download_url': download_url}
             with suppress(Exception): self.get(download_url, **request_overrides).raise_for_status(); download_url_status['ok'] = True
             song_info = SongInfo(
-                raw_data={'search': search_result, 'download': download_result, 'lyric': {}}, source=self.source, song_name=legalizestring(download_result.get('name')), singers=legalizestring(safeextractfromdict(download_result, ['user', 'profile', 'nickname'], None)), album=legalizestring(safeextractfromdict(download_result, ['album', 'name'], None)), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'],
+                raw_data={'search': search_result, 'download': download_result, 'lyric': {}}, source=self.source, song_name=legalizestring(download_result.get('name')), singers=legalizestring(safeextractfromdict(download_result, ['user', 'profile', 'nickname'], None)), album=legalizestring(safeextractfromdict(download_result, ['album', 'name'], None)), ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], 
                 file_size=download_url_status['file_size'], identifier=song_id, duration_s=int(float(download_result.get('length') or 0)), duration=SongInfoUtils.seconds2hms(int(float(download_result.get('length') or 0))), lyric=cleanlrc(download_result.get('lyrics') or 'NULL'), cover_url=download_result.get('image'), download_url=download_url_status['download_url'], download_url_status=download_url_status, protocol='HLS'
             )
         # return

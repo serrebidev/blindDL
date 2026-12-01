@@ -12,10 +12,11 @@ import copy
 import subprocess
 from pathlib import Path
 from contextlib import suppress
-from .base import BaseMusicClient
+from typing_extensions import Unpack
 from platformdirs import user_log_dir
 from ..utils.hosts import SOUNDCLOUD_MUSIC_HOSTS
 from urllib.parse import urlencode, urlparse, parse_qs
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from pathvalidate import sanitize_filepath, sanitize_filename
 from ..utils.soundcloudutils import SoundCloudMusicClientUtils
 from rich.progress import Progress, TextColumn, BarColumn, TimeRemainingColumn, MofNCompleteColumn
@@ -26,7 +27,7 @@ from ..utils import legalizestring, resp2json, usesearchheaderscookies, safeextr
 class SoundCloudMusicClient(BaseMusicClient):
     source = 'SoundCloudMusicClient'
     CLIENT_ID = None
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(SoundCloudMusicClient, self).__init__(**kwargs)
         if self.default_search_cookies: assert ("oauth_token" in self.default_search_cookies), '"oauth_token" should be configured, refer to "https://musicdl.readthedocs.io/en/latest/Clients.html#soundcloudmusicclient"'
         if self.default_parse_cookies: assert ("oauth_token" in self.default_parse_cookies), '"oauth_token" should be configured, refer to "https://musicdl.readthedocs.io/en/latest/Clients.html#soundcloudmusicclient"'
@@ -124,7 +125,7 @@ class SoundCloudMusicClient(BaseMusicClient):
                     if not locals().get('resp') or not hasattr(locals().get('resp'), 'text'): continue
                     download_url_status = {'ok': True, 'ext': ext, 'file_size_bytes': 'HLS', 'file_size': 'HLS', 'download_url': download_url, 'enable_nm3u8dlre': True, 'decrypt_keys': None}
                 song_info = SongInfo(
-                    raw_data={'search': search_result, 'download': download_result, 'lyric': {}, 'stream': stream}, source=self.source, song_name=legalizestring(search_result.get('title')), singers=legalizestring(safeextractfromdict(search_result, ['publisher_metadata', 'artist'], None) or safeextractfromdict(search_result, ['user', 'username'], None)), album=legalizestring(safeextractfromdict(search_result, ['publisher_metadata', 'album_title'], None)),
+                    raw_data={'search': search_result, 'download': download_result, 'lyric': {}, 'stream': stream}, source=self.source, song_name=legalizestring(search_result.get('title')), singers=legalizestring(safeextractfromdict(search_result, ['publisher_metadata', 'artist'], None) or safeextractfromdict(search_result, ['user', 'username'], None)), album=legalizestring(safeextractfromdict(search_result, ['publisher_metadata', 'album_title'], None)), 
                     ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'], identifier=song_id, duration_s=duration_in_secs, duration=SongInfoUtils.seconds2hms(duration_in_secs), lyric=None, cover_url=search_result.get('artwork_url'), download_url=download_url_status['download_url'], download_url_status=download_url_status, default_download_headers=self.default_download_headers
                 )
                 if song_info.with_valid_download_url and song_info.ext in AudioLinkTester.VALID_AUDIO_EXTS: break

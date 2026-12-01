@@ -7,10 +7,10 @@ WeChat Official Account (微信公众号):
     Charles的皮卡丘
 '''
 import copy
-from typing import Unpack
 from contextlib import suppress
 from urllib.parse import urljoin
 from rich.progress import Progress
+from typing_extensions import Unpack
 from ..sources import BaseMusicClient, BaseMusicClientKwargs
 from ..utils import legalizestring, resp2json, usesearchheaderscookies, extractdurationsecondsfromlrc, cleanlrc, SongInfo, AudioLinkTester, SongInfoUtils
 
@@ -24,7 +24,7 @@ class XiaoBaiMusicClient(BaseMusicClient):
         super(XiaoBaiMusicClient, self).__init__(**kwargs)
         self.default_search_headers = {
             "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36", 'origin': 'https://music.90svip.cn', 'x-requested-with': 'XMLHttpRequest',
-            'accept': 'application/json, text/javascript, */*; q=0.01', 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'referer': 'https://music.90svip.cn/',
+            'accept': 'application/json, text/javascript, */*; q=0.01', 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'referer': 'https://music.90svip.cn/', 
         }
         self.default_download_headers = {"user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36", 'referer': 'https://music.90svip.cn/',}
         self.default_headers = self.default_search_headers
@@ -65,7 +65,7 @@ class XiaoBaiMusicClient(BaseMusicClient):
                 with suppress(Exception): cover_url = self.session.head(cover_url, timeout=10, allow_redirects=True, **request_overrides).url
                 download_url_status: dict = self.audio_link_tester.test(url=download_url, request_overrides=request_overrides, renew_session=True)
                 song_info = SongInfo(
-                    raw_data={'search': search_result, 'download': {}, 'lyric': {}}, source=self.source, song_name=legalizestring(search_result.get('name')), singers=legalizestring(str(search_result.get('artist') or '').replace('/', ', ')), album=legalizestring(search_result.get('album')), ext=download_url_status['ext'],
+                    raw_data={'search': search_result, 'download': {}, 'lyric': {}}, source=self.source, song_name=legalizestring(search_result.get('name')), singers=legalizestring(str(search_result.get('artist') or '').replace('/', ', ')), album=legalizestring(search_result.get('album')), ext=download_url_status['ext'], 
                     file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'], identifier=song_id, duration_s=None, duration='-:-:-', lyric=None, cover_url=cover_url, download_url=download_url_status['download_url'], download_url_status=download_url_status, root_source=root_source,
                 )
                 if not song_info.with_valid_download_url or song_info.ext not in AudioLinkTester.VALID_AUDIO_EXTS: continue

@@ -9,10 +9,11 @@ WeChat Official Account (微信公众号):
 import os
 import copy
 from contextlib import suppress
-from .base import BaseMusicClient
+from typing_extensions import Unpack
 from pathvalidate import sanitize_filepath
 from ..utils.hosts import AUDIUS_MUSIC_HOSTS
 from urllib.parse import urlencode, urlparse, parse_qs
+from .base import BaseMusicClient, BaseMusicClientKwargs
 from rich.progress import Progress, TextColumn, BarColumn, TimeRemainingColumn, MofNCompleteColumn
 from ..utils import legalizestring, usesearchheaderscookies, resp2json, safeextractfromdict, useparseheaderscookies, hostmatchessuffix, obtainhostname, IOUtils, SongInfo, AudioLinkTester, SongInfoUtils
 
@@ -20,7 +21,7 @@ from ..utils import legalizestring, usesearchheaderscookies, resp2json, safeextr
 '''AudiusMusicClient'''
 class AudiusMusicClient(BaseMusicClient):
     source = 'AudiusMusicClient'
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Unpack[BaseMusicClientKwargs]):
         super(AudiusMusicClient, self).__init__(**kwargs)
         self.default_search_headers = {"accept": "application/json", "referer": "https://audius.co/", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36", "authorization": ""}
         self.default_parse_headers = {"accept": "application/json", "referer": "https://audius.co/", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36", "authorization": ""}
@@ -52,7 +53,7 @@ class AudiusMusicClient(BaseMusicClient):
             download_url_status: dict = self.audio_link_tester.test(url=(download_url := f'https://api.audius.co/v1/tracks/{song_id}/stream?app_name=musicdl'), request_overrides=request_overrides, renew_session=True)
             duration_in_secs, artwork = int(float(search_result.get('duration') or 0)), search_result.get('artwork') or {}
             song_info = SongInfo(
-                raw_data={'search': search_result, 'download': {'url': download_url}, 'lyric': {}}, source=self.source, song_name=legalizestring(search_result.get('title')), singers=legalizestring(safeextractfromdict(search_result, ['user', 'name'], None) or safeextractfromdict(search_result, ['user', 'handle'], None)), album=legalizestring(search_result.get('album_name') or search_result.get('playlist_name')), ext=download_url_status['ext'],
+                raw_data={'search': search_result, 'download': {'url': download_url}, 'lyric': {}}, source=self.source, song_name=legalizestring(search_result.get('title')), singers=legalizestring(safeextractfromdict(search_result, ['user', 'name'], None) or safeextractfromdict(search_result, ['user', 'handle'], None)), album=legalizestring(search_result.get('album_name') or search_result.get('playlist_name')), ext=download_url_status['ext'], 
                 file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'], identifier=str(song_id), duration_s=duration_in_secs, duration=SongInfoUtils.seconds2hms(duration_in_secs), lyric='NULL', cover_url=artwork.get('1000x1000') or artwork.get('480x480') or artwork.get('150x150'), download_url=download_url_status['download_url'], download_url_status=download_url_status,
             )
         # return

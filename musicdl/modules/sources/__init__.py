@@ -32,8 +32,8 @@ from .wikimediacommons import WikimediaCommonsMusicClient
 from ..audiobooks import XimalayaMusicClient, LizhiMusicClient, QingtingMusicClient, LRTSMusicClient, ITunesMusicClient
 from ..common import GDStudioMusicClient, TuneHubMusicClient, MP3JuiceMusicClient, MyFreeMP3MusicClient, JBSouMusicClient, XiaoBaiMusicClient
 from ..thirdpartysites import (
-    MituMusicClient, BuguyyMusicClient, YinyuedaoMusicClient, FiveSongMusicClient, FangpiMusicClient, TwoT58MusicClient, ZhuolinMusicClient, HTQYYMusicClient, XiagebaMusicClient, GequbaoMusicClient,
-    KKWSMusicClient, GequhaiMusicClient, LivePOOMusicClient, LiziYYMusicClient, MGMP3MusicClient, ITingWaMusicClient, SgogoMusicClient, XMFWAVMusicClient,
+    MituMusicClient, BuguyyMusicClient, YinyuedaoMusicClient, FiveSongMusicClient, FangpiMusicClient, TwoT58MusicClient, YinyuekuMusicClient, HTQYYMusicClient, XiagebaMusicClient, GequbaoMusicClient, 
+    KKWSMusicClient, GequhaiMusicClient, HeishanMusicClient, GequkeMusicClient, MGMP3MusicClient, LeedodoMusicClient, SgogoMusicClient, XMFWAVMusicClient,
     Zvu4ITMusicClient, FreeMp3CloudMusicClient, FreeQobuzMusicClient, Mp3PmMusicClient
 )
 
@@ -49,7 +49,6 @@ class MusicClientBuilder(BaseModuleBuilder):
         'YouTubeMusicClient' : YouTubeMusicClient,     'JooxMusicClient'       : JooxMusicClient,           'AppleMusicClient'      : AppleMusicClient,          'JamendoMusicClient'         : JamendoMusicClient,             'SoundCloudMusicClient': SoundCloudMusicClient,
         'DeezerMusicClient'  : DeezerMusicClient,      'QobuzMusicClient'      : QobuzMusicClient,          'SpotifyMusicClient'    : SpotifyMusicClient,        'TIDALMusicClient'           : TIDALMusicClient,               'FMAMusicClient'       : FMAMusicClient,
         'JioSaavnMusicClient': JioSaavnMusicClient,    'OpenGameArtMusicClient': OpenGameArtMusicClient,    'SunoMusicClient'       : SunoMusicClient,           'WikimediaCommonsMusicClient': WikimediaCommonsMusicClient,    'AudiusMusicClient'    : AudiusMusicClient,
-        'FreeQobuzMusicClient'  : FreeQobuzMusicClient,
         'CCMixterMusicClient': CCMixterMusicClient,
         # Audio / Radio
         'XimalayaMusicClient': XimalayaMusicClient,    'LizhiMusicClient'      : LizhiMusicClient,          'QingtingMusicClient'   : QingtingMusicClient,       'LRTSMusicClient'            : LRTSMusicClient,                'ITunesMusicClient'    : ITunesMusicClient,
@@ -58,10 +57,10 @@ class MusicClientBuilder(BaseModuleBuilder):
         'XiaoBaiMusicClient' : XiaoBaiMusicClient,
         # Unofficial Download Sites / Scrapers
         'MituMusicClient'    : MituMusicClient,        'BuguyyMusicClient'     : BuguyyMusicClient,         'GequbaoMusicClient'    : GequbaoMusicClient,        'YinyuedaoMusicClient'       : YinyuedaoMusicClient,           'XiagebaMusicClient'   : XiagebaMusicClient,
-        'FangpiMusicClient'  : FangpiMusicClient,      'FiveSongMusicClient'   : FiveSongMusicClient,       'KKWSMusicClient'       : KKWSMusicClient,           'GequhaiMusicClient'         : GequhaiMusicClient,             'LivePOOMusicClient'   : LivePOOMusicClient,
-        'HTQYYMusicClient'   : HTQYYMusicClient,       'TwoT58MusicClient'     : TwoT58MusicClient,         'ZhuolinMusicClient'    : ZhuolinMusicClient,        'LiziYYMusicClient'          : LiziYYMusicClient,              'MGMP3MusicClient'     : MGMP3MusicClient,
-        'ITingWaMusicClient' : ITingWaMusicClient,     'SgogoMusicClient'      : SgogoMusicClient,          'XMFWAVMusicClient'     : XMFWAVMusicClient,
-        # blindDL additions: ported from MusicGrabber (The Unlicense)
+        'FangpiMusicClient'  : FangpiMusicClient,      'FiveSongMusicClient'   : FiveSongMusicClient,       'KKWSMusicClient'       : KKWSMusicClient,           'GequhaiMusicClient'         : GequhaiMusicClient,             'HeishanMusicClient'   : HeishanMusicClient,
+        'HTQYYMusicClient'   : HTQYYMusicClient,       'TwoT58MusicClient'     : TwoT58MusicClient,         'YinyuekuMusicClient'   : YinyuekuMusicClient,       'GequkeMusicClient'          : GequkeMusicClient,              'MGMP3MusicClient'     : MGMP3MusicClient,
+        'LeedodoMusicClient' : LeedodoMusicClient,     'SgogoMusicClient'      : SgogoMusicClient,          'XMFWAVMusicClient'     : XMFWAVMusicClient,
+        # blindDL additions: see VENDORED.md
         'Zvu4ITMusicClient'  : Zvu4ITMusicClient,      'FreeMp3CloudMusicClient': FreeMp3CloudMusicClient,
         'FreeQobuzMusicClient': FreeQobuzMusicClient,  'Mp3PmMusicClient'       : Mp3PmMusicClient,
     }

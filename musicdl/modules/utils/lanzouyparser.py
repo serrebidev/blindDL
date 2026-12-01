@@ -109,7 +109,7 @@ class LanZouYParser():
             payload = {"action": "downprocess", "sign": re.findall(r"'sign':'(.*?)',", homepage_url_html, flags=re.S)[1], "p": passcode, "kd": 1}
             parse_result = LanZouYParser.httppost(data=payload, url=("https://www.lanzouf.com/" + re.findall(r"ajaxm\.php\?file=\d+", homepage_url_html, flags=re.S)[0]), referer=url, user_agent=user_agent)
             soft_name = (parse_result := json_repair.loads(parse_result)).get("inf") or soft_name
-        # without passcode
+        # without passcode    
         else:
             link = extract_first_func([r'\n<iframe.*?name="[\s\S]*?"\ssrc="\/(.*?)"', r'<iframe.*?name="[\s\S]*?"\ssrc="\/(.*?)"'], homepage_url_html)
             iframe_html = LanZouYParser.httpget(url=(ifurl := "https://www.lanzouf.com/" + link.lstrip("/")), user_agent=user_agent)

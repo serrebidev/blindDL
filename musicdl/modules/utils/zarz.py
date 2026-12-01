@@ -319,7 +319,7 @@ class ZarzDeezerClient(ZarzQobuzClient):
         if not (download_url := self.descriptorurl(descriptor)): raise RuntimeError("Deezer resolver response does not contain a download URL")
         requires_decryption = self.requiresclientdecryption(descriptor)
         return {
-            "url": download_url, "track_id": track_id, "track_url": track_url, "format": str(descriptor.get("deezer_format") or descriptor.get("format") or "flac").lower(), "direct_downloadable": self.parsebool(descriptor.get("direct_downloadable"), None,), "requires_client_decryption": requires_decryption,
+            "url": download_url, "track_id": track_id, "track_url": track_url, "format": str(descriptor.get("deezer_format") or descriptor.get("format") or "flac").lower(), "direct_downloadable": self.parsebool(descriptor.get("direct_downloadable"), None,), "requires_client_decryption": requires_decryption, 
             "encrypted": requires_decryption, "bit_depth": int(self.tonumber(descriptor.get("bit_depth") or 16)), "sample_rate": int(self.tonumber(descriptor.get("sample_rate") or descriptor.get("sampling_rate") or 44100)), "raw": descriptor,
         }
     '''descriptorurl'''
@@ -393,7 +393,7 @@ class ZarzTIDALClient(ZarzQobuzClient):
         (resp := self.http.get(manifest_url, headers={"Accept": "application/dash+xml,text/xml,application/xml;q=0.9,*/*;q=0.8", "User-Agent": f"SpotiFLAC-Mobile/{self.APP_VERSION}", **headers,}, timeout=timeout, **request_overrides,)).raise_for_status()
         if not (manifest := resp.content): raise RuntimeError("Atmos manifest response is empty")
         return {
-            "trackid": track_id, "videoid": None, "streamType": "ON_DEMAND", "assetPresentation": "FULL", "audioMode": "DOLBY_ATMOS", "audioQuality": "DOLBY_ATMOS",
+            "trackid": track_id, "videoid": None, "streamType": "ON_DEMAND", "assetPresentation": "FULL", "audioMode": "DOLBY_ATMOS", "audioQuality": "DOLBY_ATMOS", 
             "videoQuality": None, "manifestMimeType": "application/dash+xml", "manifest": base64.b64encode(manifest).decode("ascii"),
         }
     '''normalizequality'''

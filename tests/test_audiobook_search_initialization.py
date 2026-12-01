@@ -28,7 +28,7 @@ def search_method(provider):
         "parse_qs": parse_qs,
         "urlparse": urlparse,
         "Progress": object,
-        "resp2json": lambda response: {"results": []},
+        "resp2json": lambda response=None, **_kwargs: {"results": []},
     }
     exec(compile(module, str(path), "exec"), namespace)
     return namespace["_search"]
