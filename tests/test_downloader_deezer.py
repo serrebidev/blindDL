@@ -17,6 +17,15 @@ with mock.patch("logging.FileHandler", return_value=logging.NullHandler()):
 
 
 class DownloadQueueDeezerTests(unittest.TestCase):
+    def setUp(self):
+        # TIDAL is a network service; it is unavailable unless a test says
+        # otherwise, which keeps every Side B fallback below reachable.
+        patcher = mock.patch(
+            "blinddl.downloader.tidal_backend.download_deezer",
+            side_effect=RuntimeError("not on TIDAL"))
+        self.tidal = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def make_queue(self, out_dir):
         queue = object.__new__(DownloadQueue)
         queue.config = {
@@ -117,6 +126,46 @@ class DownloadQueueDeezerTests(unittest.TestCase):
                     mock.patch(
                         "blinddl.downloader.sideb_backend.download") as sideb:
                 with self.assertRaisesRegex(RuntimeError, "invalid ARL"):
+                    queue._run_sideb(self.make_item())
+
+        sideb.assert_not_called()
+
+    def test_tidal_flac_is_used_before_youtube_without_an_arl(self):
+        self.tidal.side_effect = None
+        self.tidal.return_value = "C:/downloads/track.flac"
+        with tempfile.TemporaryDirectory() as out_dir:
+            queue = self.make_queue(out_dir)
+            queue.config["deezer_arl"] = ""
+            with mock.patch(
+                    "blinddl.downloader.sideb_backend.download") as sideb:
+                path = queue._run_sideb(self.make_item())
+
+        self.assertEqual(path, "C:/downloads/track.flac")
+        sideb.assert_not_called()
+
+    def test_tidal_rescues_a_track_the_arl_cannot_serve(self):
+        self.tidal.side_effect = None
+        self.tidal.return_value = "C:/downloads/track.flac"
+        with tempfile.TemporaryDirectory() as out_dir:
+            queue = self.make_queue(out_dir)
+            with mock.patch(
+                    "blinddl.downloader.deezer_backend.download",
+                    side_effect=deezer_backend.DeezerQualityError("no FLAC")), \
+                    mock.patch(
+                        "blinddl.downloader.sideb_backend.download") as sideb:
+                path = queue._run_sideb(self.make_item())
+
+        self.assertEqual(path, "C:/downloads/track.flac")
+        sideb.assert_not_called()
+
+    def test_cancelling_the_tidal_download_does_not_fall_to_youtube(self):
+        self.tidal.side_effect = ytdlp_backend.DownloadCancelled()
+        with tempfile.TemporaryDirectory() as out_dir:
+            queue = self.make_queue(out_dir)
+            queue.config["deezer_arl"] = ""
+            with mock.patch(
+                    "blinddl.downloader.sideb_backend.download") as sideb:
+                with self.assertRaises(ytdlp_backend.DownloadCancelled):
                     queue._run_sideb(self.make_item())
 
         sideb.assert_not_called()

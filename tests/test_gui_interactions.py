@@ -2221,6 +2221,10 @@ class GuiInteractionTests(unittest.TestCase):
         }
         with (
             mock.patch.object(
+                preview.tidal_backend, "stream_for_deezer",
+                side_effect=RuntimeError("not on TIDAL"),
+            ),
+            mock.patch.object(
                 ytdlp_backend, "resolve_stream",
                 return_value="https://yt.example/full",
             ) as resolve,
@@ -2285,6 +2289,10 @@ class GuiInteractionTests(unittest.TestCase):
                 side_effect=RuntimeError("region-locked"),
             ),
             mock.patch.object(
+                preview.tidal_backend, "stream_for_deezer",
+                side_effect=RuntimeError("not on TIDAL"),
+            ),
+            mock.patch.object(
                 ytdlp_backend, "resolve_stream",
                 return_value="https://yt.example/full",
             ) as resolve,
@@ -2295,6 +2303,24 @@ class GuiInteractionTests(unittest.TestCase):
 
         self.assertEqual(location, "https://yt.example/full")
         resolve.assert_called_once()
+
+    def test_deezer_full_playback_prefers_tidal_flac_to_youtube(self):
+        item = {"kind": "deezer", "id": "deezer:3135556",
+                "title": "One More Time", "artist": "Daft Punk"}
+        with (
+            mock.patch.object(
+                preview.tidal_backend, "stream_for_deezer",
+                return_value="https://tidal.example/track.mpd",
+            ) as tidal,
+            mock.patch.object(ytdlp_backend, "resolve_stream") as resolve,
+        ):
+            location, _title = preview.resolve_full_playback(
+                item, audio_only=True, config={"deezer_arl": ""}
+            )
+
+        self.assertEqual(location, "https://tidal.example/track.mpd")
+        tidal.assert_called_once_with("3135556")
+        resolve.assert_not_called()
 
     def test_a_deezer_row_from_musicdl_never_plays_its_encrypted_stream(self):
         # musicdl's own Deezer client hands back Deezer's stream URL, which

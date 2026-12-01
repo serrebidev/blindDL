@@ -12,7 +12,8 @@ from urllib.parse import urlparse
 
 from . import (
     adult_backend, archive_backend, audiobook_backend, deezer_backend,
-    sideb_backend, soulseek_backend, torrent_backend, ytdlp_backend,
+    sideb_backend, soulseek_backend, tidal_backend, torrent_backend,
+    ytdlp_backend,
 )
 
 # A Deezer track id, wherever it is carried: a deezer.com link, or the
@@ -114,6 +115,12 @@ def _deezer_stream(item, title, config, full):
             return deezer_backend.playback_file(track_url, config)
         except Exception:  # noqa: BLE001 - YouTube is the fallback
             pass
+    if track_url:
+        try:
+            return tidal_backend.stream_for_deezer(
+                deezer_backend._track_id(track_url))
+        except Exception:  # noqa: BLE001 - YouTube is the fallback
+            pass
     return _youtube_stream_for(item, title, config)
 
 
@@ -192,6 +199,10 @@ def resolve_search_result(item, audio_only, config):
         if not stream:
             raise RuntimeError("This audiobook has no playable chapter.")
         return stream, title
+
+    if kind == "adult" and item.get("provider") == "aebn":
+        # The page plays only a trailer; this plays the whole movie.
+        return adult_backend.aebn_stream(item["url"]), title
 
     direct = _first_http_url(item.get("direct_url"))
     if direct:

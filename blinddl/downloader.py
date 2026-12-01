@@ -32,6 +32,7 @@ from . import (
     musicdl_backend,
     sideb_backend,
     soulseek_backend,
+    tidal_backend,
     torrent_backend,
     torrent_engine,
     updater,
@@ -1223,6 +1224,17 @@ class DownloadQueue:
                 return self._run_deezer(item)
             except deezer_backend.DeezerQualityError:
                 pass
+        # Lossless FLAC of the same recording (matched by ISRC) beats a
+        # YouTube match; any failure there falls through to Side B.
+        try:
+            return tidal_backend.download_deezer(
+                item.payload, self._out_dir(item), self.config,
+                progress_cb=self._progress_reporter(item),
+                cancel_event=item.cancel_event)
+        except ytdlp_backend.DownloadCancelled:
+            raise
+        except Exception:  # noqa: BLE001 - YouTube is the fallback
+            pass
         try:
             return self._run_sideb_native(item)
         except ytdlp_backend.DownloadCancelled:
@@ -1450,7 +1462,8 @@ class DownloadQueue:
         item.seeding = True
         return result
 
-    def _run_deezer(self, item, low_quality=False):
+    def _progress_reporter(self, item):
+        """A (done, total) callback that fills in percent, speed and ETA."""
         started = time.monotonic()
 
         def progress(downloaded, total):
@@ -1460,10 +1473,15 @@ class DownloadQueue:
             if total:
                 item.percent = min(100.0, downloaded * 100.0 / total)
                 remaining = max(total - downloaded, 0)
-                item.eta = ytdlp_backend.format_duration(remaining / rate)
+                item.eta = ytdlp_backend.format_duration(
+                    remaining / max(rate, 0.001))
             self._notify(item, throttle=True)
 
+        return progress
+
+    def _run_deezer(self, item, low_quality=False):
         return deezer_backend.download(
             item.payload, self._out_dir(item), self.config,
-            progress_cb=progress, cancel_event=item.cancel_event,
+            progress_cb=self._progress_reporter(item),
+            cancel_event=item.cancel_event,
             low_quality=low_quality)
