@@ -510,7 +510,9 @@ rem blindDL writes this file as it starts an update and then exits. It runs
 rem from %TEMP%, never from the folder it replaces: Windows holds a directory
 rem open for whichever process has it as its current one, so a helper started
 rem in place arrives already blocking the only job it came to do.
-setlocal enabledelayedexpansion
+rem Delayed expansion stays off: with it on, every "!" in a folder or file
+rem name, such as a portable folder called Wow!, is stripped where expanded.
+setlocal disabledelayedexpansion
 
 set "MODE=%~1"
 set "BLINDDL_PID=%~2"
@@ -597,7 +599,7 @@ rem little longer after each go: most holds are over within seconds.
 set "ATTEMPT=0"
 :drain_attempt
 set /a ATTEMPT+=1
-echo [blindDL update] Moving the old blindDL files aside, attempt !ATTEMPT!
+echo [blindDL update] Moving the old blindDL files aside, attempt %ATTEMPT%
 robocopy "%INSTALL_DIR%" "%BACKUP_DIR%" /E /MOVE /R:10 /W:2 /NFL /NDL /NJH /NJS /NP
 if errorlevel 8 (
     set "DETAIL=the old blindDL files could not be moved aside"
@@ -605,8 +607,8 @@ if errorlevel 8 (
 )
 call :verify_drained
 if not errorlevel 1 goto :drained
-if !ATTEMPT! lss 6 (
-    "%PS%" -NoProfile -InputFormat None -Command "Start-Sleep -Seconds !ATTEMPT!" >nul 2>nul
+if %ATTEMPT% lss 6 (
+    "%PS%" -NoProfile -InputFormat None -Command "Start-Sleep -Seconds %ATTEMPT%" >nul 2>nul
     goto :drain_attempt
 )
 
@@ -651,8 +653,12 @@ if errorlevel 1 (
 )
 
 call :clear_leftovers
-rmdir /s /q "%BACKUP_DIR%" >nul 2>nul
-if exist "%BACKUP_DIR%\." echo [blindDL update] The previous version is still on disk at "%BACKUP_DIR%"
+if defined EXTRAS_FAILED (
+    echo [blindDL update] Some of your own files are still only in "%BACKUP_DIR%"; it was kept
+) else (
+    rmdir /s /q "%BACKUP_DIR%" >nul 2>nul
+    if exist "%BACKUP_DIR%\." echo [blindDL update] The previous version is still on disk at "%BACKUP_DIR%"
+)
 call :cleanup_stage
 call :save 1 ""
 exit /b 0
@@ -754,16 +760,26 @@ rem -- a tool dropped in beside blindDL, a file saved there -- and comes back.
 rem Only what sat at the top level: _internal belongs to the release, and
 rem merging the old one into the new is how a blindDL that was replaced still
 rem starts as the version it was.
+rem The user's own files live only in the backup now, and the backup is
+rem deleted after this. So a copy that fails -- a scanner still holding a
+rem file it just watched move -- is retried, and one that still fails keeps
+rem the backup on disk instead of deleting the only copy.
 :restore_extras
+set "EXTRAS_FAILED="
 if not exist "%BACKUP_DIR%\." exit /b 0
 for /f "delims=" %%I in ('dir /b /a "%BACKUP_DIR%" 2^>nul') do (
     if not exist "%INSTALL_DIR%\%%I" (
         if exist "%BACKUP_DIR%\%%I\" (
-            robocopy "%BACKUP_DIR%\%%I" "%INSTALL_DIR%\%%I" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >nul
+            robocopy "%BACKUP_DIR%\%%I" "%INSTALL_DIR%\%%I" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
         ) else (
-            copy /y "%BACKUP_DIR%\%%I" "%INSTALL_DIR%\%%I" >nul
+            robocopy "%BACKUP_DIR%" "%INSTALL_DIR%" "%%I" /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
         )
-        echo [blindDL update] Kept %%I from the old folder
+        if errorlevel 8 (
+            set "EXTRAS_FAILED=1"
+            echo [blindDL update] Could not copy back %%I; it is still in "%BACKUP_DIR%"
+        ) else (
+            echo [blindDL update] Kept %%I from the old folder
+        )
     )
 )
 exit /b 0

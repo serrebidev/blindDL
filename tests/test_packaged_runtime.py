@@ -439,7 +439,13 @@ def test_a_job_that_forbids_breakaway_still_gets_a_helper(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires Windows filesystem semantics")
-def test_portable_helper_replaces_a_real_windows_folder(tmp_path):
+@pytest.mark.parametrize("folder, note", [
+    ("Portable BlindDL O'Brien", "my portable note.txt"),
+    # The helper's delayed expansion used to strip a "!", sending the copy
+    # of the user's own file to a name that does not exist.
+    ("Portable Wow! BlindDL", "notes!.txt"),
+])
+def test_portable_helper_replaces_a_real_windows_folder(tmp_path, folder, note):
     """Execute the boundary that text-only updater tests used to miss."""
     powershell = updater._find_windows_powershell()
     shell = updater._find_windows_shell()
@@ -457,7 +463,7 @@ def test_portable_helper_replaces_a_real_windows_folder(tmp_path):
     ).stdout.strip()
     assert version
 
-    target = tmp_path / "Portable BlindDL O'Brien"
+    target = tmp_path / folder
     source = tmp_path / "stage" / "blindDL"
     (target / "_internal").mkdir(parents=True)
     (source / "_internal").mkdir(parents=True)
@@ -465,7 +471,7 @@ def test_portable_helper_replaces_a_real_windows_folder(tmp_path):
     shutil.copy2(system_exe, source / "blindDL.exe")
     (target / "_internal" / "old-runtime.dll").write_bytes(b"old")
     (source / "_internal" / "new-runtime.dll").write_bytes(b"new")
-    (target / "my portable note.txt").write_text("keep me", encoding="utf-8")
+    (target / note).write_text("keep me", encoding="utf-8")
     unrelated = target.with_name(target.name + ".previous")
     unrelated.mkdir()
     (unrelated / "not-an-update.txt").write_text("leave me alone", encoding="utf-8")
@@ -490,7 +496,7 @@ def test_portable_helper_replaces_a_real_windows_folder(tmp_path):
     # The swap is a swap: the file the new release does not ship is gone,
     # rather than left behind beside its replacement.
     assert not (target / "_internal" / "old-runtime.dll").exists()
-    assert (target / "my portable note.txt").read_text(encoding="utf-8") == "keep me"
+    assert (target / note).read_text(encoding="utf-8") == "keep me"
     assert (unrelated / "not-an-update.txt").read_text(encoding="utf-8") == (
         "leave me alone"
     )
