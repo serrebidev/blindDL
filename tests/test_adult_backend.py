@@ -972,6 +972,26 @@ class AdultProviderTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["cookies"], {"ageGated": "true"})
         self.assertEqual(adult_backend._search_aebn("x", "trans"), [])
 
+    def test_aebn_search_reads_movie_pages_up_to_the_cap(self):
+        def page(url, **_kwargs):
+            number = int(url.rsplit("/", 1)[1])
+            cards = "".join(
+                f'<a href="/straight/movies/{number * 100 + i}/m">\n<picture>'
+                f'<img title="Movie {number}-{i}" />'
+                for i in range(adult_backend._AEBN_PAGE_SIZE))
+            pager = '<a href="/straight/search/movies/page/44?x=1">44</a>'
+            return _Response(cards + pager)
+
+        with mock.patch.object(adult_backend.requests, "get",
+                               side_effect=page) as get:
+            items = adult_backend._search_aebn("office", "straight")
+
+        self.assertEqual(len(items), adult_backend.MAX_RESULTS_PER_SITE)
+        asked = sorted(int(call.args[0].rsplit("/", 1)[1])
+                       for call in get.call_args_list)
+        # 200 results at 36 a page is six pages, never all 44.
+        self.assertEqual(asked, [1, 2, 3, 4, 5, 6])
+
     def test_aebn_preview_manifest_becomes_the_whole_movie(self):
         preview = (
             '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" '

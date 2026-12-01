@@ -17,6 +17,7 @@ download worker, avoiding reuse of HTTP sessions bound to a closed loop.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import html
 import importlib
 import importlib.util
@@ -1170,6 +1171,7 @@ def _import_aebn():
 
 _AEBN_MOVIE_PATH = re.compile(r"^/(straight|gay)/movies/(\d+)(/[^/]*)?/?$")
 _AEBN_MOBILE_PATH = re.compile(r"^/movie/(\d+)/?$")
+_AEBN_PAGE_SIZE = 36
 _AEBN_SEARCH_CARD = re.compile(
     r'<a href="(/(straight|gay)/movies/(\d+)/[^"#]*)">\s*<picture>\s*'
     r'<img[^>]*?\btitle="([^"]*)"'
@@ -1210,20 +1212,42 @@ def _aebn_content_category(url):
 
 
 def _search_aebn(query, category):
-    """Search AEBN's straight or gay storefront for whole movies."""
+    """Search AEBN's straight or gay storefront for whole movies.
+
+    The general search page shows only a dozen movies beside scenes and
+    clips; the movies-only listing shows 36 a page, so enough pages are
+    fetched side by side to reach the per-site cap. AEBN ignores its sort
+    options when a query is given, so this is best match only.
+    """
     if category not in (CONTENT_STRAIGHT, CONTENT_GAY):
         return []
-    response = requests.get(
-        f"https://{category}.aebn.com/{category}/search",
-        params={"queryType": "Free Form", "query": query},
-        headers={"User-Agent": _UA},
-        cookies={"ageGated": "true"},
-        timeout=30,
-    )
-    response.raise_for_status()
+    base = f"https://{category}.aebn.com/{category}/search/movies/page/"
+
+    def page(number):
+        response = requests.get(
+            f"{base}{number}",
+            params={"sysQuery": query},
+            headers={"User-Agent": _UA},
+            cookies={"ageGated": "true"},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.text
+
+    first = page(1)
+    # The pager links the last page; asking past it returns unrelated
+    # filler movies rather than an empty page.
+    last = max((int(n) for n in re.findall(
+        rf"/{category}/search/movies/page/(\d+)", first)), default=1)
+    wanted = min(last, -(-MAX_RESULTS_PER_SITE // _AEBN_PAGE_SIZE))
+    pages = [first]
+    if wanted > 1:
+        with concurrent.futures.ThreadPoolExecutor(wanted - 1) as pool:
+            pages += list(pool.map(page, range(2, wanted + 1)))
     items = []
     seen = set()
-    for path, _cat, movie_id, title in _AEBN_SEARCH_CARD.findall(response.text):
+    for path, _cat, movie_id, title in _AEBN_SEARCH_CARD.findall(
+            "".join(pages)):
         if movie_id in seen:
             continue
         seen.add(movie_id)
