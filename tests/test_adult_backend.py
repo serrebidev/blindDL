@@ -992,6 +992,19 @@ class AdultProviderTests(unittest.TestCase):
         # 200 results at 36 a page is six pages, never all 44.
         self.assertEqual(asked, [1, 2, 3, 4, 5, 6])
 
+        def flaky(url, **kwargs):
+            if url.endswith("/3"):
+                raise adult_backend.requests.ConnectionError("reset")
+            return page(url, **kwargs)
+
+        with mock.patch.object(adult_backend.requests, "get",
+                               side_effect=flaky):
+            items = adult_backend._search_aebn("office", "straight")
+        # One failed page drops its own rows, not the whole search.
+        self.assertEqual(len(items), 5 * adult_backend._AEBN_PAGE_SIZE)
+        self.assertFalse(any(item["title"].startswith("Movie 3-")
+                             for item in items))
+
     def test_aebn_preview_manifest_becomes_the_whole_movie(self):
         preview = (
             '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" '

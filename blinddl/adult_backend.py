@@ -1240,10 +1240,17 @@ def _search_aebn(query, category):
     last = max((int(n) for n in re.findall(
         rf"/{category}/search/movies/page/(\d+)", first)), default=1)
     wanted = min(last, -(-MAX_RESULTS_PER_SITE // _AEBN_PAGE_SIZE))
+    def later_page(number):
+        # A later page failing costs its 36 rows, not the whole search.
+        try:
+            return page(number)
+        except requests.RequestException:
+            return ""
+
     pages = [first]
     if wanted > 1:
         with concurrent.futures.ThreadPoolExecutor(wanted - 1) as pool:
-            pages += list(pool.map(page, range(2, wanted + 1)))
+            pages += list(pool.map(later_page, range(2, wanted + 1)))
     items = []
     seen = set()
     for path, _cat, movie_id, title in _AEBN_SEARCH_CARD.findall(
