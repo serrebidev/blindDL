@@ -37,7 +37,7 @@ if [ ! -e "$VENV_SITE/wx" ]; then
 fi
 
 "$VENV/bin/python" -m pip install --upgrade pip setuptools wheel
-"$VENV/bin/python" -m pip install "pyinstaller>=6.19" pytest -r "$ROOT/requirements.txt"
+"$VENV/bin/python" -m pip install --upgrade --pre "pyinstaller>=6.19" pytest -r "$ROOT/requirements.txt"
 "$VENV/bin/python" -m pip install --upgrade --pre yt-dlp
 # A reused virtual environment keeps branch-following packages at whatever
 # version string they last claimed, however much their code has moved on.

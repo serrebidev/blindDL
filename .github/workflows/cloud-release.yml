@@ -87,7 +87,7 @@ jobs:
       - name: Install dependencies, Inno Setup and the libtorrent wheel
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "pyinstaller>=6.19" pytest -r requirements.txt
+          python -m pip install --upgrade --pre "pyinstaller>=6.19" pytest -r requirements.txt
           if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
           python -m pip install --upgrade --pre yt-dlp
           choco install innosetup --no-progress -y

@@ -10,7 +10,11 @@ yt-dlp[default]>=2026.8.19
 # Side B is vendored in ./sideb -- its upstream repository was deleted in
 # August 2026, so there is nothing left to install from. These are the
 # dependencies its code imports; see THIRD_PARTY_NOTICES.md.
-httpx>=0.28.1
+# Builds install with --pre, so every other dependency rides its newest
+# pre-release. httpx 1.0's dev builds are a rewrite with no AsyncClient,
+# get() or HTTPError, all of which Side B is built on; drop this cap once
+# Side B moves to the 1.0 API.
+httpx>=0.28.1,<1
 pydantic>=2.13.5
 pydantic-settings>=2.15.0
 questionary>=2.1.1

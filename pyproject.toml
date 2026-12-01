@@ -64,7 +64,8 @@ dependencies = [
   # Side B is vendored in ./sideb -- its upstream repository was deleted in
   # August 2026, so there is nothing left to install from. These are the
   # dependencies its code imports; see THIRD_PARTY_NOTICES.md.
-  "httpx>=0.28.1",
+  # Capped below 1.0: see requirements.txt (1.0 dev drops AsyncClient).
+  "httpx>=0.28.1,<1",
   "pydantic>=2.13.5",
   "pydantic-settings>=2.15.0",
   "questionary>=2.1.1",
