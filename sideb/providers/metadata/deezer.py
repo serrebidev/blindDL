@@ -162,9 +162,14 @@ class DeezerMetadata:
         # the 200 rows every other blindDL search source answers with.
         results = []
         for index in (0, 100):
-            data = await self._get_json(
-                "/search/track",
-                params={"q": query, "limit": 100, "index": index})
+            try:
+                data = await self._get_json(
+                    "/search/track",
+                    params={"q": query, "limit": 100, "index": index})
+            except (DeezerError, httpx.HTTPError, ValueError):
+                if index == 0:
+                    raise
+                break
             page = data.get("data", [])
             results.extend(page)
             if len(page) < 100 or not data.get("next"):

@@ -353,7 +353,10 @@ def _search_librivox(query, timeout=HTTP_TIMEOUT_S):
     last = max((int(n) for n in re.findall(r'data-page_number="(\d+)"',
                                             pagination)), default=1)
     for number in range(2, min(last, _LIBRIVOX_PAGES) + 1):
-        results += page(number)[0]
+        try:
+            results += page(number)[0]
+        except (requests.RequestException, ValueError):
+            continue
     hits = {}
     for url, title, author, identifier in _LIBRIVOX_RESULT.findall(results):
         author = re.sub(r"\s+", " ", re.sub(

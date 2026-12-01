@@ -8,12 +8,28 @@ import asyncio
 import unittest
 from unittest import mock
 
+import requests
+
 from blinddl import (adult_backend, audiobook_backend, book_backend,
                      torrent_backend)
 from tests.test_book_backend import _Response
 
 
 class TorrentPagingTests(unittest.TestCase):
+    def test_torrent_indexers_keep_the_first_page_when_the_second_times_out(self):
+        row = {"infohash": "a" * 40, "name": "Ubuntu", "title": "Ubuntu"}
+        for search, payload in (
+            (torrent_backend.search_torrents_csv, {"torrents": [row], "next": 7}),
+            (torrent_backend.search_bitsearch,
+             {"results": [row], "pagination": {"hasNext": True}}),
+        ):
+            with self.subTest(search=search.__name__), \
+                    mock.patch.object(torrent_backend, "_http") as http:
+                http.return_value.get.side_effect = [
+                    _Response(payload=payload), requests.Timeout(),
+                ]
+                self.assertEqual(len(search("ubuntu")), 1)
+
     def test_torrents_csv_follows_its_cursor(self):
         pages = [
             {"torrents": [{"infohash": f"{i:040x}", "name": f"a{i}"}
@@ -111,6 +127,22 @@ class LibriVoxTests(unittest.TestCase):
         'memoirs_2507_librivox/formats=64KBPS MP3">Download</a></div></li>'
     )
 
+    def test_librivox_keeps_successful_pages_when_one_times_out(self):
+        with mock.patch.object(audiobook_backend, "_http") as http, \
+                mock.patch.object(audiobook_backend, "archive_streams",
+                                  return_value=[("https://a/1.mp3", "1.mp3")]):
+            http.return_value.get.side_effect = [
+                _Response(payload={"results": self.RESULT,
+                                   "pagination": 'data-page_number="3"'}),
+                requests.Timeout(),
+                _Response(payload={"results": self.RESULT.replace(
+                    "memoirs_2507_librivox", "another_recording")}),
+            ]
+            items = audiobook_backend._search_librivox("sherlock")
+
+        self.assertEqual([item["identifier"] for item in items],
+                         ["memoirs_2507_librivox", "another_recording"])
+
     def test_a_word_inside_a_title_finds_the_book_and_its_chapters(self):
         with mock.patch.object(audiobook_backend, "_http") as http, \
                 mock.patch.object(audiobook_backend, "archive_streams",
@@ -144,6 +176,17 @@ class OpenLibraryTests(unittest.TestCase):
 
 
 class SidebPagingTests(unittest.TestCase):
+    def test_side_b_keeps_the_first_page_when_the_second_fails(self):
+        from sideb.providers.metadata.deezer import DeezerError, DeezerMetadata
+
+        provider = object.__new__(DeezerMetadata)
+        provider._get_json = mock.AsyncMock(side_effect=[
+            {"data": [{}] * 100, "next": "more"}, DeezerError("Unavailable"),
+        ])
+        provider._parse_track = lambda item: item
+
+        self.assertEqual(len(asyncio.run(provider.search("love"))), 100)
+
     def test_side_b_reads_two_pages_of_one_hundred(self):
         from sideb.providers.metadata.deezer import DeezerMetadata
 

@@ -753,10 +753,15 @@ def search_torrents_csv(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
         params = {"q": query, "size": SEARCH_ROWS}
         if after is not None:
             params["after"] = after
-        response = _http().get(TORRENTS_CSV_URL, params=params,
-                               timeout=timeout)
-        response.raise_for_status()
-        data = response.json()
+        try:
+            response = _http().get(TORRENTS_CSV_URL, params=params,
+                                   timeout=timeout)
+            response.raise_for_status()
+            data = response.json()
+        except (requests.RequestException, ValueError):
+            if after is None:
+                raise
+            break
         batch = data.get("torrents") or []
         docs.extend(batch)
         after = data.get("next")
@@ -863,18 +868,23 @@ def search_bitsearch(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
     docs = []
     # 100 is its page limit; a second page reaches SEARCH_ROWS.
     for page in (1, 2):
-        response = _http().get(
-            BITSEARCH_URL,
-            params={
-                "q": query,
-                "sort": _BITSEARCH_SORTS[search_order.normalize(order)],
-                "limit": 100,
-                "page": page,
-            },
-            timeout=timeout,
-        )
-        response.raise_for_status()
-        data = response.json()
+        try:
+            response = _http().get(
+                BITSEARCH_URL,
+                params={
+                    "q": query,
+                    "sort": _BITSEARCH_SORTS[search_order.normalize(order)],
+                    "limit": 100,
+                    "page": page,
+                },
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except (requests.RequestException, ValueError):
+            if page == 1:
+                raise
+            break
         docs.extend(data.get("results") or ())
         if not (data.get("pagination") or {}).get("hasNext"):
             break
