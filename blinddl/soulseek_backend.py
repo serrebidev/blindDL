@@ -60,11 +60,13 @@ try:
         TransferRemovedEvent,
         UserStatusUpdateEvent,
     )
+    from aioslsk.exceptions import ConnectionReadError, PeerConnectionError
     from aioslsk.protocol.messages import (
         PeerTransferQueueFailed,
         PeerTransferReply,
     )
     from aioslsk.network.connection import CloseReason, ConnectionState, PeerConnection
+    from aioslsk.network.network import Network
     from aioslsk.protocol.primitives import AttributeKey
     from aioslsk.search.model import SearchQuery
     from aioslsk.settings import (
@@ -600,15 +602,85 @@ def _install_aioslsk_upload_eof_timeout() -> None:
         except TimeoutError:
             await connection.disconnect(CloseReason.TIMEOUT)
             return None
+        except ConnectionReadError:
+            # Already closed, which is the EOF this was waiting for. Upstream
+            # raises here and leaves the upload "uploading" for good.
+            return None
 
     bounded_receive._blinddl_bounded = True
     PeerConnection.receive_until_eof = bounded_receive
+
+
+# How long the server gets to answer where a peer can be reached.
+_PEER_ADDRESS_TIMEOUT_S = 30.0
+
+
+def _install_aioslsk_upload_start_timeouts() -> None:
+    """Bound the two waits in an upload's start that upstream leaves open.
+
+    A peer that never sends its offset, or a server that drops before it
+    answers the address lookup, otherwise leaves the upload initializing
+    until blindDL restarts, holding a slot and every other file that peer
+    queued. aioslsk already requeues the upload on both of these errors.
+    """
+    if not available():
+        return
+    receive_offset = PeerConnection.receive_transfer_offset
+    if getattr(receive_offset, "_blinddl_bounded", False):
+        return
+    get_address = Network._get_peer_address
+
+    @functools.wraps(receive_offset)
+    async def bounded_offset(connection):
+        try:
+            async with asyncio.timeout(connection.read_timeout):
+                return await receive_offset(connection)
+        except TimeoutError as exc:
+            await connection.disconnect(CloseReason.TIMEOUT)
+            raise ConnectionReadError("timed out waiting for transfer offset") from exc
+
+    @functools.wraps(get_address)
+    async def bounded_address(network, username):
+        try:
+            async with asyncio.timeout(_PEER_ADDRESS_TIMEOUT_S):
+                return await get_address(network, username)
+        except TimeoutError as exc:
+            raise PeerConnectionError(f"no address reply for user : {username}") from exc
+
+    bounded_offset._blinddl_bounded = True
+    PeerConnection.receive_transfer_offset = bounded_offset
+    Network._get_peer_address = bounded_address
+
+
+def _install_aioslsk_interrupted_upload_fix() -> None:
+    """Queue uploads that a restart cut off.
+
+    aioslsk reloads them as incomplete, a state only downloads can leave: the
+    manager never starts them and a peer asking again gets no answer.
+    """
+    if not available() or getattr(
+        TransferManager.read_cache, "_blinddl_requeues", False
+    ):
+        return
+    read_cache = TransferManager.read_cache
+
+    @functools.wraps(read_cache)
+    async def requeueing_read_cache(manager):
+        await read_cache(manager)
+        for transfer in manager.get_uploads():
+            if transfer.state.VALUE == TransferState.INCOMPLETE:
+                await transfer.state.queue()
+
+    requeueing_read_cache._blinddl_requeues = True
+    TransferManager.read_cache = requeueing_read_cache
 
 
 _install_aioslsk_cross_drive_fix()
 _install_aioslsk_query_fix()
 _install_aioslsk_early_share_report_fix()
 _install_aioslsk_upload_eof_timeout()
+_install_aioslsk_upload_start_timeouts()
+_install_aioslsk_interrupted_upload_fix()
 _install_leecher_guard()
 
 

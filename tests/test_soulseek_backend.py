@@ -6,6 +6,7 @@ import asyncio
 import copy
 import dbm
 import json
+import pickle
 import shelve
 import sys
 import tempfile
@@ -15,7 +16,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from aioslsk.events import EventBus
+from aioslsk.exceptions import ConnectionReadError, PeerConnectionError
 from aioslsk.network.connection import CloseReason, ConnectionState, PeerConnection
+from aioslsk.network.network import Network
 from aioslsk.protocol.primitives import (
     Attribute,
     AttributeKey,
@@ -25,7 +29,8 @@ from aioslsk.protocol.primitives import (
 from aioslsk.search.model import SearchResult
 from aioslsk.shares.manager import SharesManager
 from aioslsk.shares.model import DirectoryShareMode, SharedDirectory, SharedItem
-from aioslsk.transfer.model import FailReason, TransferDirection
+from aioslsk.transfer.manager import TransferManager
+from aioslsk.transfer.model import FailReason, Transfer, TransferDirection
 from aioslsk.transfer.state import TransferState
 
 from blinddl import soulseek_backend
@@ -756,6 +761,79 @@ class SoulseekAsyncSearchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(result)
         connection.disconnect.assert_awaited_once_with(CloseReason.TIMEOUT)
+
+    async def test_upload_eof_wait_survives_an_already_closed_connection(self):
+        connection = PeerConnection("127.0.0.1", 1, mock.Mock())
+        self.assertIsNone(
+            await connection.receive_until_eof(raise_exception=False)
+        )
+        with self.assertRaises(ConnectionReadError):
+            await connection.receive_until_eof()
+
+    async def test_a_peer_that_never_sends_its_offset_frees_the_upload(self):
+        connection = PeerConnection(
+            "127.0.0.1", 1, mock.Mock(), read_timeout=0.01
+        )
+        connection._reader = asyncio.StreamReader()
+        connection.disconnect = mock.AsyncMock()
+        with self.assertRaises(ConnectionReadError):
+            await asyncio.wait_for(connection.receive_transfer_offset(), 1)
+        connection.disconnect.assert_awaited_once_with(CloseReason.TIMEOUT)
+
+    async def test_an_unanswered_peer_address_lookup_gives_up(self):
+        settings = soulseek_backend.Settings(
+            credentials=soulseek_backend.CredentialsSettings(
+                username="listener", password="secret"
+            )
+        )
+        network = Network(settings, EventBus())
+        network.server_connection = mock.Mock(send_message=mock.AsyncMock())
+        with (
+            mock.patch.object(soulseek_backend, "_PEER_ADDRESS_TIMEOUT_S", 0.01),
+            self.assertRaises(PeerConnectionError),
+        ):
+            await asyncio.wait_for(network._get_peer_address("peer"), 1)
+        await asyncio.sleep(0)
+        self.assertEqual(network._expected_response_futures, [])
+
+    async def test_an_upload_cut_off_by_a_restart_is_queued_again(self):
+        def saved(direction, state, done):
+            name = f"Album/{state.name} {done}.mp3"
+            transfer = Transfer("peer", name, direction)
+            transfer.filesize = 100
+            transfer.bytes_transfered = done
+            transfer.state = TransferState.init_from_state(state, transfer)
+            return pickle.loads(pickle.dumps(transfer))
+
+        upload, download = TransferDirection.UPLOAD, TransferDirection.DOWNLOAD
+        cache = mock.Mock(read=mock.Mock(return_value=[
+            saved(upload, TransferState.UPLOADING, 40),
+            # What an older blindDL already saved for such an upload.
+            saved(upload, TransferState.INCOMPLETE, 40),
+            saved(upload, TransferState.UPLOADING, 100),
+            saved(upload, TransferState.FAILED, 40),
+            saved(download, TransferState.DOWNLOADING, 40),
+        ]))
+        manager = TransferManager(
+            soulseek_backend.Settings(
+                credentials=soulseek_backend.CredentialsSettings(
+                    username="listener", password="secret"
+                )
+            ),
+            EventBus(), mock.Mock(), mock.Mock(), mock.Mock(), cache=cache,
+        )
+        await manager.read_cache()
+
+        self.assertEqual(
+            [transfer.state.VALUE for transfer in manager.transfers],
+            [
+                TransferState.QUEUED,
+                TransferState.QUEUED,
+                TransferState.COMPLETE,
+                TransferState.FAILED,
+                TransferState.INCOMPLETE,
+            ],
+        )
 
     async def test_failed_startup_can_retry_with_unchanged_settings(self):
         for failing_step in ("start", "login"):
