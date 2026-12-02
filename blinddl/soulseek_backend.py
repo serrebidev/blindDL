@@ -79,7 +79,7 @@ try:
     from aioslsk.shares.model import SharedDirectory
     from aioslsk.shares.utils import create_term_pattern
     from aioslsk.transfer.cache import TransferShelveCache
-    from aioslsk.transfer.manager import TransferManager
+    from aioslsk.transfer.manager import TransferManager, _RequestFlag
     from aioslsk.transfer.model import FailReason, TransferDirection
     from aioslsk.transfer.state import TransferState
 except ImportError as exc:  # pragma: no cover - dependency is included in releases
@@ -675,12 +675,109 @@ def _install_aioslsk_interrupted_upload_fix() -> None:
     TransferManager.read_cache = requeueing_read_cache
 
 
+# How long an unreachable peer's uploads wait before the next try, doubling
+# after each failure up to the ceiling.
+_UPLOAD_RETRY_S = 10.0
+_UPLOAD_RETRY_MAX_S = 300.0
+
+
+def _install_aioslsk_upload_backoff() -> None:
+    """Space out attempts to reach a peer whose upload cannot start.
+
+    aioslsk requeues such an upload and starts it again at once. The server
+    answers for an absent peer immediately, so that became several connection
+    requests a second for as long as the upload stayed queued.
+    """
+    if not available() or getattr(
+        TransferManager._initialize_upload, "_blinddl_backoff", False
+    ):
+        return
+    initialize = TransferManager._initialize_upload
+    queued_transfers = TransferManager._get_queued_transfers
+
+    @functools.wraps(initialize)
+    async def initialize_with_backoff(manager, transfer):
+        await initialize(manager, transfer)
+        waits = manager.__dict__.setdefault("_blinddl_backoff", {})
+        username = transfer.username
+        if transfer.state.VALUE != TransferState.QUEUED:
+            waits.pop(username, None)
+            return
+        attempts = waits.get(username, (0,))[0] + 1
+        delay = min(_UPLOAD_RETRY_S * 2 ** (attempts - 1), _UPLOAD_RETRY_MAX_S)
+        loop = asyncio.get_running_loop()
+        status = manager._user_manager.get_user_object(username).status
+        waits[username] = (attempts, loop.time() + delay, status)
+        loop.call_later(
+            delay, manager.request_management_cycle, _RequestFlag.TRANSFER_CHANGE
+        )
+
+    @functools.wraps(queued_transfers)
+    def startable_transfers(manager):
+        downloads, uploads = queued_transfers(manager)
+        waits = manager.__dict__.get("_blinddl_backoff")
+        if not waits:
+            return downloads, uploads
+        now = asyncio.get_running_loop().time()
+
+        def ready(upload):
+            wait = waits.get(upload.username)
+            return (
+                wait is None
+                or now >= wait[1]
+                # Coming online is worth another try straight away.
+                or manager._user_manager.get_user_object(upload.username).status
+                != wait[2]
+            )
+
+        return downloads, [upload for upload in uploads if ready(upload)]
+
+    initialize_with_backoff._blinddl_backoff = True
+    TransferManager._initialize_upload = initialize_with_backoff
+    TransferManager._get_queued_transfers = startable_transfers
+
+
+def _install_aioslsk_gone_user_fix() -> None:
+    """Fail uploads whose peer the server says has no account any more.
+
+    aioslsk gives such a user an unknown status, which it treats as worth
+    trying, so the uploads stayed queued for good. A peer who comes back and
+    asks again is queued again, as after any failed upload.
+    """
+    if not available() or getattr(
+        TransferManager._on_add_user, "_blinddl_gone", False
+    ):
+        return
+    on_add_user = TransferManager._on_add_user
+
+    @functools.wraps(on_add_user)
+    async def fail_gone_user(manager, message, connection):
+        if not message.exists:
+            for transfer in manager.get_uploads():
+                if transfer.username != message.username or (
+                    transfer.state.VALUE
+                    not in (TransferState.QUEUED, TransferState.INITIALIZING)
+                ):
+                    continue
+                # An attempt still under way would requeue it when it gives up.
+                await asyncio.gather(
+                    *transfer.cancel_tasks(), return_exceptions=True
+                )
+                await transfer.state.fail(reason="User does not exist")
+        await on_add_user(manager, message, connection)
+
+    fail_gone_user._blinddl_gone = True
+    TransferManager._on_add_user = fail_gone_user
+
+
 _install_aioslsk_cross_drive_fix()
 _install_aioslsk_query_fix()
 _install_aioslsk_early_share_report_fix()
 _install_aioslsk_upload_eof_timeout()
 _install_aioslsk_upload_start_timeouts()
 _install_aioslsk_interrupted_upload_fix()
+_install_aioslsk_upload_backoff()
+_install_aioslsk_gone_user_fix()
 _install_leecher_guard()
 
 
@@ -1309,13 +1406,17 @@ class _Service:
         total = int(transfer.filesize or 0)
         uploaded = int(snapshot.bytes_transfered or 0)
         speed = float(snapshot.speed or 0)
+        error = str(snapshot.fail_reason or snapshot.abort_reason or "")
+        status = state.replace("_", " ").title()
+        if state == "FAILED" and error:
+            status = f"{status}: {error}"
         return {
             "key": self._transfer_key(transfer),
             "title": ntpath.basename(str(transfer.remote_path))
             or str(transfer.remote_path),
             "service": SOURCE,
             "peer": str(transfer.username),
-            "status": state.replace("_", " ").title(),
+            "status": status,
             "uploaded": uploaded,
             "total": total,
             "percent": min(100.0, uploaded * 100.0 / total) if total else 0.0,
@@ -1324,7 +1425,7 @@ class _Service:
             not in {"COMPLETE", "ABORTED", "FAILED", "INCOMPLETE"},
             "paused": state == "PAUSED",
             "path": str(getattr(transfer, "local_path", "") or ""),
-            "error": str(snapshot.fail_reason or snapshot.abort_reason or ""),
+            "error": error,
             "started_at": snapshot.start_time,
             "completed_at": snapshot.complete_time,
         }

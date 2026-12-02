@@ -20,6 +20,7 @@ from aioslsk.events import EventBus
 from aioslsk.exceptions import ConnectionReadError, PeerConnectionError
 from aioslsk.network.connection import CloseReason, ConnectionState, PeerConnection
 from aioslsk.network.network import Network
+from aioslsk.protocol.messages import AddUser
 from aioslsk.protocol.primitives import (
     Attribute,
     AttributeKey,
@@ -32,6 +33,7 @@ from aioslsk.shares.model import DirectoryShareMode, SharedDirectory, SharedItem
 from aioslsk.transfer.manager import TransferManager
 from aioslsk.transfer.model import FailReason, Transfer, TransferDirection
 from aioslsk.transfer.state import TransferState
+from aioslsk.user.model import User, UserStatus
 
 from blinddl import soulseek_backend
 from blinddl.config import DEFAULTS
@@ -834,6 +836,119 @@ class SoulseekAsyncSearchTests(unittest.IsolatedAsyncioTestCase):
                 TransferState.INCOMPLETE,
             ],
         )
+
+    async def test_an_unreachable_peer_is_not_retried_in_a_loop(self):
+        users = {
+            name: User(name=name) for name in ("away", "there")
+        }
+        network = mock.Mock(
+            send_peer_messages=mock.AsyncMock(side_effect=PeerConnectionError("gone")),
+        )
+        manager = TransferManager(
+            soulseek_backend.Settings(
+                credentials=soulseek_backend.CredentialsSettings(
+                    username="listener", password="secret"
+                )
+            ),
+            EventBus(), mock.Mock(get_user_object=users.get), mock.Mock(), network,
+        )
+        for name in users:
+            for title in ("a.mp3", "b.mp3"):
+                transfer = await manager.add(
+                    Transfer(name, title, TransferDirection.UPLOAD)
+                )
+                await transfer.state.queue()
+        waiting = manager.transfers[0]
+
+        def startable():
+            return [
+                upload.username for upload in manager._get_queued_transfers()[1]
+            ]
+
+        await manager._initialize_upload(waiting)
+        self.assertEqual(waiting.state.VALUE, TransferState.QUEUED)
+        # Held back, with every other file the same peer queued; nobody else is.
+        self.assertEqual(startable(), ["there"])
+
+        # Each failure waits longer, up to a ceiling.
+        delays = []
+        loop = asyncio.get_running_loop()
+        for _ in range(8):
+            await manager._initialize_upload(waiting)
+            delays.append(round(manager._blinddl_backoff["away"][1] - loop.time()))
+        self.assertEqual(delays, [20, 40, 80, 160, 300, 300, 300, 300])
+
+        # Coming online lets the peer in at once, not when the wait is over.
+        users["away"].status = UserStatus.ONLINE
+        self.assertIn("away", startable())
+
+        # A wait that has run out is over too.
+        users["away"].status = UserStatus.UNKNOWN
+        self.assertEqual(startable(), ["there"])
+        attempts, _retry_at, status = manager._blinddl_backoff["away"]
+        manager._blinddl_backoff["away"] = (attempts, loop.time() - 1, status)
+        self.assertIn("away", startable())
+
+        # Any answer from the peer clears the record.
+        network.send_peer_messages.side_effect = None
+        reply = mock.Mock(allowed=False, reason=FailReason.CANCELLED)
+
+        async def answered():
+            return None, reply
+
+        network.create_peer_response_future = mock.Mock(
+            side_effect=lambda *args, **kwargs: answered()
+        )
+        await manager._initialize_upload(waiting)
+        self.assertEqual(waiting.state.VALUE, TransferState.FAILED)
+        self.assertNotIn("away", manager._blinddl_backoff)
+
+    async def test_uploads_to_an_account_that_is_gone_fail_with_the_reason(self):
+        async def wait_forever(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        manager = TransferManager(
+            soulseek_backend.Settings(
+                credentials=soulseek_backend.CredentialsSettings(
+                    username="listener", password="secret"
+                )
+            ),
+            EventBus(), mock.Mock(), mock.Mock(),
+            mock.Mock(send_peer_messages=wait_forever),
+        )
+
+        async def queued(name, title, direction=TransferDirection.UPLOAD):
+            transfer = await manager.add(Transfer(name, title, direction))
+            await transfer.state.queue()
+            return transfer
+
+        starting = await queued("gone", "a.mp3")
+        waiting = await queued("gone", "b.mp3")
+        download = await queued("gone", "c.mp3", TransferDirection.DOWNLOAD)
+        other = await queued("there", "a.mp3")
+        starting._transfer_task = asyncio.create_task(
+            manager._initialize_upload(starting)
+        )
+        await asyncio.sleep(0)
+        self.assertEqual(starting.state.VALUE, TransferState.INITIALIZING)
+
+        # Straight through aioslsk's own dispatch table.
+        answer = manager._MESSAGE_MAP[AddUser.Response]
+        await answer(AddUser.Response("there", exists=True, status=2), mock.Mock())
+        await answer(AddUser.Response("gone", exists=False), mock.Mock())
+        await asyncio.sleep(0)
+
+        for transfer in (starting, waiting):
+            self.assertEqual(transfer.state.VALUE, TransferState.FAILED)
+        self.assertEqual(download.state.VALUE, TransferState.QUEUED)
+        self.assertEqual(other.state.VALUE, TransferState.QUEUED)
+        row = soulseek_backend._Service()._upload_data(waiting)
+        self.assertEqual(row["status"], "Failed: User does not exist")
+        self.assertFalse(row["active"])
+
+        # Back again and asking: queued like any other failed upload.
+        await waiting.state.queue()
+        self.assertEqual(waiting.state.VALUE, TransferState.QUEUED)
 
     async def test_failed_startup_can_retry_with_unchanged_settings(self):
         for failing_step in ("start", "login"):
