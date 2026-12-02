@@ -11,6 +11,14 @@ regexTarget = "secret"
 regexes = ['''^SboVhoG9s0rNafixCSGGKXAT$''']
 
 [[allowlists]]
+description = "Public InnerTube client key served by youtube.com and used by lib_YTPYP"
+targetRules = ["gcp-api-key", "generic-api-key"]
+condition = "AND"
+paths = ['''^blinddl/youtube_fast\.py$''']
+regexTarget = "secret"
+regexes = ['''^AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8$''']
+
+[[allowlists]]
 description = "Exact upstream musicdl vendor snapshot; see musicdl/VENDORED.md"
 paths = [
   '''^musicdl/''',
