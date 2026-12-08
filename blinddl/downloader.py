@@ -982,13 +982,15 @@ class DownloadQueue:
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return
         records = document.get("items", []) if isinstance(document, dict) else []
+        if not isinstance(records, list):
+            return
         resume_seeds = bool(
             self.config.get("torrent_engine") and torrent_engine.available()
         )
         for record in records:
             try:
                 self.items.append(self._item_from_record(record, resume_seeds))
-            except (ImportError, OSError, TypeError, ValueError) as exc:
+            except (ImportError, OSError, TypeError, ValueError, OverflowError) as exc:
                 item = DownloadItem("Recovered download", "unknown", None)
                 item.status = STATUS_ERROR
                 item.error = f"Could not restore saved download: {exc}"

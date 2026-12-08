@@ -578,6 +578,51 @@ class DownloadPersistenceTests(unittest.TestCase):
 
         self.assertEqual(document["version"], 1)
 
+    def test_non_list_items_document_loads_empty(self):
+        for bad_items in (None, 42, "rows", {"title": "x"}):
+            with self.subTest(items=bad_items):
+                with tempfile.TemporaryDirectory() as folder:
+                    state = Path(folder) / "downloads.json"
+                    state.write_text(
+                        json.dumps({"version": 1, "items": bad_items}),
+                        encoding="utf-8",
+                    )
+                    queue = DownloadQueue(
+                        self.config(), None, state_path=state,
+                        start_workers=False,
+                    )
+                self.assertEqual(queue.items, [])
+
+    def test_oversized_percent_row_recovers_and_good_rows_still_load(self):
+        good = {
+            "title": "Good", "kind": "ytdlp",
+            "payload": "https://example.invalid/good",
+            "percent": 25, "status": STATUS_DONE,
+        }
+        bad = dict(good, title="Bad",
+                   payload="https://example.invalid/bad",
+                   percent=10 ** 400)
+        later = dict(good, title="Later",
+                     payload="https://example.invalid/later", percent=50)
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "downloads.json"
+            state.write_text(
+                json.dumps({"version": 1, "items": [good, bad, later]}),
+                encoding="utf-8",
+            )
+            queue = DownloadQueue(
+                self.config(), None, state_path=state, start_workers=False
+            )
+        self.assertEqual(
+            [item.title for item in queue.items],
+            ["Good", "Recovered download", "Later"],
+        )
+        self.assertEqual(queue.items[0].percent, 25)
+        self.assertEqual(queue.items[1].status, STATUS_ERROR)
+        self.assertIn("Could not restore saved download", queue.items[1].error)
+        self.assertIn("int too large", queue.items[1].error)
+        self.assertEqual(queue.items[2].percent, 50)
+
 
 if __name__ == "__main__":
     unittest.main()
