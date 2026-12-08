@@ -391,6 +391,13 @@ class SubscriptionStore:
             return 1
         if kind.endswith(("_album", "_playlist")):
             tracks = collection_tracks(item, self.config)
+            if not tracks:
+                # An empty listing is a catalogue that could not be read
+                # this time, not a release with nothing on it: raising
+                # here leaves the item unseen, so the existing per-item
+                # error handling reports it and the next check tries
+                # again -- the same rule the saved queue applies.
+                raise RuntimeError("no tracks listed")
             release_folder = search_kind.collection_folder(item) or folder
             for track in tracks:
                 self.queue_item(track, folder=release_folder,

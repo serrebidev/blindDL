@@ -62,6 +62,27 @@ def _track(track_id, title):
     }
 
 
+def _apple_release(album_id, title, artist="Band"):
+    return {
+        "id": f"applemusic:album:{album_id}",
+        "kind": "applemusic_album",
+        "title": title,
+        "artist": artist,
+        "album": title,
+        "album_id": str(album_id),
+        "url": f"https://music.apple.com/album/{album_id}",
+    }
+
+
+def _apple_track(track_id, title):
+    return {
+        "id": f"applemusic:{track_id}",
+        "kind": "applemusic",
+        "title": title,
+        "url": f"https://music.apple.com/song/{track_id}",
+    }
+
+
 def _shared(username, remote_path):
     return {
         "title": remote_path.rsplit("\\", 1)[-1],
@@ -405,6 +426,32 @@ class FollowedArtistTests(_StoreCase, unittest.TestCase):
         self.assertEqual(count, 0)
         self.assertIn("geo-blocked", error)
         self.assertEqual(self.store.get(sub["id"])["seen_ids"], [])
+
+    def test_an_empty_release_listing_is_retried_next_time(self):
+        # A catalogue can answer a new release with no tracks at all.
+        # That is a failed read, not a release that arrived: it must not
+        # be counted or marked seen, or the release is lost for good.
+        sub = self._artist_sub()
+        with mock.patch.object(
+                subscriptions.deezer_backend, "artist_albums",
+                return_value=([_apple_release(1, "New Album")], "Band")), \
+                mock.patch.object(
+                    subscriptions.applemusic_backend, "extract_flat",
+                    side_effect=[([], "New Album"),
+                                 ([_apple_track("a", "A")], "New Album")]):
+            count, error = self.store.check_one(sub["id"])
+
+            self.assertEqual(count, 0)
+            self.assertIn("no tracks listed", error)
+            self.assertEqual(self.queue.applemusic, [])
+            self.assertEqual(self.store.get(sub["id"])["seen_ids"], [])
+
+            count, error = self.store.check_one(sub["id"])
+
+        self.assertEqual((count, error), (1, ""))
+        self.assertEqual([row[1] for row in self.queue.applemusic], ["A"])
+        self.assertEqual(self.store.get(sub["id"])["seen_ids"],
+                         ["applemusic:album:1"])
 
     def test_a_check_does_not_spend_the_rate_limit_counting_tracks(self):
         # Deezer allows fifty requests in five seconds, and the endpoint
