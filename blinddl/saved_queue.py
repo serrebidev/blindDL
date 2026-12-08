@@ -27,6 +27,7 @@ import base64
 import json
 import os
 import threading
+from urllib.parse import urlsplit, urlunsplit
 
 from .config import app_data_dir
 
@@ -101,6 +102,39 @@ def _result_from_record(record):
     return result
 
 
+def _canonical_identity(value):
+    """The canonical form of an explicit identifier or URL.
+
+    Identifiers are opaque and URLs keep case in their path, query and
+    fragment, so none of that is folded away: two spellings that differ
+    only there can be different media. A URL scheme and host are the
+    exception -- those are case-insensitive, so they are folded, which
+    keeps the same link found under a differently-cased host one row.
+    """
+    text = value.strip()
+    if "://" not in text and not text.startswith("//"):
+        return text
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    if not parts.netloc:
+        return text
+    userinfo, at, hostport = parts.netloc.rpartition("@")
+    prefix = userinfo + at if at else ""
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        if end == -1:
+            return text
+        host, rest = hostport[:end + 1], hostport[end + 1:]
+    else:
+        host, colon, port = hostport.partition(":")
+        rest = colon + port if colon else ""
+    netloc = prefix + host.casefold() + rest
+    return urlunsplit((parts.scheme.casefold(), netloc, parts.path,
+                       parts.query, parts.fragment))
+
+
 class SavedQueue:
     """The saved results, in the order they were put here.
 
@@ -137,11 +171,16 @@ class SavedQueue:
         The same track can be found twice in one search and again in the
         next one, and a shelf that fills up with duplicates of it is a shelf
         nobody keeps using.
+
+        An explicit identifier is used with its case intact (see
+        _canonical_identity). Only the fallback -- the display text of a
+        row with no identifier -- is folded, because titles, artists and
+        sources that differ only in case are the same row said twice.
         """
         for field in ("id", "url", "direct_url", "identifier"):
             value = result.get(field)
             if isinstance(value, str) and value.strip():
-                return value.strip().casefold()
+                return _canonical_identity(value)
         return "\x00".join(
             str(result.get(field) or "").strip().casefold()
             for field in ("title", "artist", "source")
@@ -219,8 +258,22 @@ class SavedQueue:
                 engine = int(record.get("engine") or 0)
             except (TypeError, ValueError, OverflowError):
                 continue
+            # Recompute the key from the persisted result, never trust
+            # the stored one: files written before explicit identifiers
+            # kept their case carry folded keys, and keeping one would
+            # stop that row matching a future add of the same result --
+            # and, once a caller holds the recomputed key, stop it being
+            # removable. A result with no usable field at all keeps its
+            # stored key, the only identity it has left.
+            has_identity = any(
+                isinstance(result.get(field), str)
+                and result.get(field).strip()
+                for field in ("id", "url", "direct_url", "identifier",
+                              "title", "artist", "source"))
+            key = (self.key_for(result) if has_identity
+                   else str(record.get("key") or self.key_for(result)))
             self.entries.append({
-                "key": str(record.get("key") or self.key_for(result)),
+                "key": key,
                 "engine": engine,
                 "folder": str(record.get("folder") or ""),
                 "result": result,

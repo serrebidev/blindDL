@@ -76,6 +76,84 @@ class SavedQueueTests(unittest.TestCase):
             {"title": "Track", "artist": "B", "source": "Site"}, 0))
         self.assertEqual(len(store.all()), 2)
 
+    def test_ids_differing_only_in_case_are_distinct_rows(self):
+        store = self._queue()
+        self.assertTrue(store.add({"id": "AbCdEfGhI01"}, 0))
+        self.assertTrue(store.add({"id": "aBCdEfGhI01"}, 0))
+        self.assertEqual(len(store.all()), 2)
+        # An exact repeat is still a duplicate, case and all.
+        self.assertFalse(store.add({"id": "AbCdEfGhI01"}, 0))
+        self.assertEqual(len(store.all()), 2)
+
+    def test_every_explicit_field_keeps_its_case(self):
+        for field in ("id", "url", "direct_url", "identifier"):
+            with self.subTest(field=field):
+                store = SavedQueue(state_path="")
+                self.assertTrue(store.add({field: "AbC/DeF"}, 0))
+                self.assertTrue(store.add({field: "aBc/dEf"}, 0))
+                self.assertFalse(store.add({field: "AbC/DeF"}, 0))
+                self.assertEqual(len(store.all()), 2)
+
+    def test_url_scheme_and_host_fold_but_path_and_query_do_not(self):
+        store = self._queue()
+        self.assertTrue(store.add(
+            {"url": "https://Example.COM/AbC?Token=AbC"}, 0))
+        # Same link, differently-cased scheme and host: one row.
+        self.assertFalse(store.add(
+            {"url": "HTTPS://example.com/AbC?Token=AbC"}, 0))
+        # Differently-cased path or query can be different media.
+        self.assertTrue(store.add(
+            {"url": "https://example.com/abc?Token=AbC"}, 0))
+        self.assertTrue(store.add(
+            {"url": "https://example.com/AbC?token=abc"}, 0))
+        self.assertEqual(len(store.all()), 3)
+
+    def test_distinct_case_rows_survive_a_restart_and_stay_removable(self):
+        store = self._queue()
+        store.add({"id": "AbCdEfGhI01"}, 0)
+        store.add({"id": "aBCdEfGhI01"}, 0)
+
+        reopened = self._queue()
+        self.assertEqual(
+            [entry["key"] for entry in reopened.all()],
+            ["AbCdEfGhI01", "aBCdEfGhI01"])
+        self.assertFalse(reopened.add({"id": "AbCdEfGhI01"}, 0))
+
+        keys = [entry["key"] for entry in reopened.all()]
+        self.assertEqual(reopened.remove(keys[:1]), 1)
+        self.assertEqual(
+            [entry["key"] for entry in self._queue().all()], keys[1:])
+
+    def test_a_legacy_folded_key_is_recomputed_from_the_result(self):
+        # A file written when keys were casefolded: the stored key is the
+        # folded form of an identifier whose real case is in the result.
+        records = [
+            {"key": "abcdefghi01", "engine": 0, "folder": "",
+             "result": {"id": "AbCdEfGhI01", "title": "One"}},
+            {"key": "https://example.com/abc?x=abc", "engine": 0,
+             "folder": "",
+             "result": {"url": "https://Example.COM/AbC?x=AbC",
+                        "title": "Two"}},
+        ]
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "items": records}, handle)
+
+        store = self._queue()
+        self.assertEqual(
+            [entry["key"] for entry in store.all()],
+            ["AbCdEfGhI01", "https://example.com/AbC?x=AbC"])
+        # The migrated rows match future adds of the same results...
+        self.assertFalse(store.add({"id": "AbCdEfGhI01"}, 0))
+        self.assertFalse(store.add(
+            {"url": "https://example.com/AbC?x=AbC"}, 0))
+        # ...admit the differently-cased rows the old key hid...
+        self.assertTrue(store.add({"id": "aBCdEfGhI01"}, 0))
+        # ...and are removable by the keys a caller can see.
+        keys = [entry["key"] for entry in store.all()]
+        self.assertEqual(store.remove(keys[:2]), 2)
+        self.assertEqual(
+            [entry["key"] for entry in self._queue().all()], keys[2:])
+
     def test_a_musicdl_row_keeps_the_payload_it_downloads_from(self):
         # Dropping song_info would leave a row that plays and cannot be
         # fetched, which is the one shape this list must never take.
