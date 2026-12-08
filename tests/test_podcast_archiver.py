@@ -44,6 +44,32 @@ ARCHIVED_RSS = b"""<?xml version="1.0"?>
  </item>
 </channel></rss>"""
 
+SAME_DAY_RSS = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>News Show</title>
+ <item><title>News</title><guid>guid-morning</guid>
+  <pubDate>Sun, 23 Aug 2026 08:00:00 GMT</pubDate>
+  <enclosure url="https://example.com/morning.mp3" type="audio/mpeg" />
+ </item>
+ <item><title>News</title><guid>guid-evening</guid>
+  <pubDate>Sun, 23 Aug 2026 18:00:00 GMT</pubDate>
+  <enclosure url="https://example.com/evening.mp3" type="audio/mpeg" />
+ </item>
+</channel></rss>"""
+
+
+INVALID_DATE_RSS = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>News Show</title>
+ <item><title>News</title><guid>bad-date-1</guid>
+  <pubDate>not a real date</pubDate>
+  <enclosure url="https://example.com/one.mp3" type="audio/mpeg" />
+ </item>
+ <item><title>News</title><guid>bad-date-2</guid>
+  <pubDate>not a real date</pubDate>
+  <enclosure url="https://example.com/two.mp3" type="audio/mpeg" />
+ </item>
+</channel></rss>"""
+
+
 ATOM = b"""<?xml version="1.0"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
  <title>Atom Show</title>
@@ -115,6 +141,41 @@ class PodcastParsingTests(unittest.TestCase):
         moved = next(item for item in episodes if item["title"] == "Moved episode")
         self.assertEqual(moved["url"], "https://new.example/audio/moved.mp3")
         self.assertEqual(moved["copies_found"], 2)
+
+    def test_same_day_episodes_with_same_title_both_survive(self):
+        feed = podcast_archiver.parse_feed(
+            SAME_DAY_RSS, "https://example.com/feed.xml")
+        self.assertEqual(len(feed.episodes), 2)
+
+        episodes = podcast_archiver.deduplicate_episodes(feed.episodes)
+
+        self.assertEqual(len(episodes), 2)
+        self.assertEqual(
+            [item["guid"] for item in episodes],
+            ["guid-evening", "guid-morning"])
+        self.assertEqual(
+            [item["url"] for item in episodes],
+            ["https://example.com/evening.mp3",
+             "https://example.com/morning.mp3"])
+
+    def test_same_title_episodes_with_unparseable_date_both_survive(self):
+        feed = podcast_archiver.parse_feed(
+            INVALID_DATE_RSS, "https://example.com/feed.xml")
+        self.assertEqual(len(feed.episodes), 2)
+        for episode in feed.episodes:
+            self.assertEqual(episode["published"], "not a real date")
+            self.assertEqual(episode["published_date"], "")
+
+        episodes = podcast_archiver.deduplicate_episodes(feed.episodes)
+
+        self.assertEqual(len(episodes), 2)
+        self.assertEqual(
+            {item["guid"] for item in episodes},
+            {"bad-date-1", "bad-date-2"})
+        self.assertEqual(
+            {item["url"] for item in episodes},
+            {"https://example.com/one.mp3",
+             "https://example.com/two.mp3"})
 
     def test_combined_rss_contains_each_unique_enclosure(self):
         episodes = podcast_archiver.deduplicate_episodes(

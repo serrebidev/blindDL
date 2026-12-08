@@ -326,10 +326,32 @@ def _episode_aliases(episode):
     if media_url:
         aliases.append("media:" + media_url)
     title = _SPACE_RE.sub(" ", str(episode.get("title") or "")).strip().casefold()
-    published = str(episode.get("published_date") or "")
+    published = _published_timestamp_key(episode)
     if title and published:
         aliases.append(f"date-title:{published}:{title}")
     return aliases
+
+
+def _published_timestamp_key(episode):
+    """Full normalized published instant for the title fallback alias.
+
+    Using only the calendar date merged distinct same-day episodes that
+    share a title (a morning and an evening news bulletin, say) even when
+    their GUIDs and media URLs differ.  The full instant still merges a
+    host-migrated copy, whose published timestamp coincides with the
+    original.  An unparseable published value is never used as a key:
+    parse_feed keeps it in published but leaves published_date
+    empty, and the baseline made no title alias for such episodes, so
+    distinct same-title episodes sharing an invalid date must not merge
+    either.  Episodes built outside parse_feed may carry only a date;
+    keep that as the fallback key for them.
+    """
+    raw = str(episode.get("published") or "").strip()
+    if raw:
+        parsed = _parse_date(raw)
+        if parsed is not None:
+            return parsed.isoformat()
+    return str(episode.get("published_date") or "").strip()
 
 
 def deduplicate_episodes(episodes):
