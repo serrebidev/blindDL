@@ -234,7 +234,7 @@ class SubscriptionStore:
         try:
             with open(self.path, encoding="utf-8") as f:
                 saved = json.load(f)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             self.subs = []
             return
         if not isinstance(saved, list):

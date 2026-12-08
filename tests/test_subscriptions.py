@@ -298,6 +298,17 @@ class SubscriptionStoreTests(_StoreCase, unittest.TestCase):
 
         self.assertEqual(restored.snapshot(), [])
 
+    def test_invalid_utf8_saved_state_is_ignored_without_rewriting_it(self):
+        path = Path(self.dir.name) / "subscriptions.json"
+        path.write_bytes(bytes([0xFF]))
+
+        restored = subscriptions.SubscriptionStore(
+            {"cookies_from_browser": None, "sub_check_hours": 6}, self.queue
+        )
+
+        self.assertEqual(restored.snapshot(), [])
+        self.assertEqual(path.read_bytes(), bytes([0xFF]))
+
     def test_malformed_saved_rows_are_filtered_and_normalized(self):
         path = Path(self.dir.name) / "subscriptions.json"
         with path.open("w", encoding="utf-8") as stream:
