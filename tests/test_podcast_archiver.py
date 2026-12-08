@@ -215,6 +215,116 @@ class PodcastParsingTests(unittest.TestCase):
             items[0].find("enclosure").attrib["url"],
             "https://new.example/audio/current.mp3")
 
+    def test_rss_enclosure_type_and_length_survive_combined_rss(self):
+        rss = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Show</title>
+ <item><title>Morning</title><guid>morning</guid>
+  <pubDate>Mon, 01 Dec 2025 09:00:00 GMT</pubDate>
+  <enclosure url="https://example.com/morning.m4a"
+   type="audio/mp4" length="1234" />
+ </item>
+</channel></rss>"""
+        feed = podcast_archiver.parse_feed(rss, "https://example.com/feed")
+
+        self.assertEqual(feed.episodes[0]["enclosure_type"], "audio/mp4")
+        self.assertEqual(feed.episodes[0]["enclosure_length"], 1234)
+
+        archive = podcast_archiver.PodcastArchive(
+            "Show", "https://example.com/feed",
+            podcast_archiver.deduplicate_episodes(feed.episodes),
+            ["https://example.com/feed"], snapshots_loaded=1)
+        root = ET.fromstring(podcast_archiver.combined_rss(archive))
+        enclosure = root.find("./channel/item/enclosure")
+        self.assertEqual(enclosure.attrib["url"],
+                         "https://example.com/morning.m4a")
+        self.assertEqual(enclosure.attrib["type"], "audio/mp4")
+        self.assertEqual(enclosure.attrib["length"], "1234")
+
+    def test_atom_enclosure_attributes_are_preserved(self):
+        atom = b"""<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+ <title>Atom Show</title>
+ <link rel="self" href="https://atom.example/feed" />
+ <entry><title>Atom episode</title><id>atom-two</id>
+  <published>2025-01-02T03:04:05Z</published>
+  <link rel="enclosure" href="https://atom.example/two.ogg"
+   type="audio/ogg" length="5678" />
+ </entry>
+</feed>"""
+        feed = podcast_archiver.parse_feed(atom, "https://atom.example/feed")
+
+        self.assertEqual(feed.episodes[0]["enclosure_type"], "audio/ogg")
+        self.assertEqual(feed.episodes[0]["enclosure_length"], 5678)
+
+    def test_media_content_filesize_is_preserved(self):
+        rss = b"""<?xml version="1.0"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+ <channel><title>Show</title>
+ <item><title>Clip</title><guid>clip</guid>
+  <media:content url="https://example.com/clip.mp4"
+   type="video/mp4" fileSize="9012" />
+ </item>
+</channel></rss>"""
+        feed = podcast_archiver.parse_feed(rss, "https://example.com/feed")
+
+        self.assertEqual(feed.episodes[0]["enclosure_type"], "video/mp4")
+        self.assertEqual(feed.episodes[0]["enclosure_length"], 9012)
+
+    def test_enclosure_fallbacks_for_absent_or_invalid_values(self):
+        rss = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Show</title>
+ <item><title>No attrs</title><guid>none</guid>
+  <enclosure url="https://example.com/plain.m4a" />
+ </item>
+ <item><title>Bad attrs</title><guid>bad</guid>
+  <enclosure url="https://example.com/bad.mp3"
+   type="not a type" length="-42" />
+ </item>
+</channel></rss>"""
+        feed = podcast_archiver.parse_feed(rss, "https://example.com/feed")
+
+        self.assertEqual(feed.episodes[0]["enclosure_type"], "audio/mp4")
+        self.assertEqual(feed.episodes[0]["enclosure_length"], 0)
+        self.assertEqual(feed.episodes[1]["enclosure_type"], "audio/mpeg")
+        self.assertEqual(feed.episodes[1]["enclosure_length"], 0)
+
+    def test_merge_does_not_attach_metadata_from_different_url(self):
+        episodes = podcast_archiver.deduplicate_episodes([
+            {"guid": "g1", "url": "https://x.example/morning.m4a",
+             "title": "Ep", "published_date": "2025-01-01"},
+            {"guid": "g1", "url": "https://old.example/other.mp3",
+             "title": "Ep", "published_date": "2025-01-01",
+             "enclosure_type": "audio/mpeg", "enclosure_length": 9999,
+             "archived_at": "20200101000000"},
+        ])
+
+        self.assertEqual(len(episodes), 1)
+        self.assertEqual(episodes[0]["url"], "https://x.example/morning.m4a")
+        self.assertNotEqual(episodes[0].get("enclosure_length"), 9999)
+        self.assertNotEqual(episodes[0].get("enclosure_type"), "audio/mpeg")
+
+        archive = podcast_archiver.PodcastArchive(
+            "Show", "https://x.example/feed", episodes,
+            ["https://x.example/feed"], snapshots_loaded=1)
+        root = ET.fromstring(podcast_archiver.combined_rss(archive))
+        enclosure = root.find("./channel/item/enclosure")
+        self.assertEqual(enclosure.attrib["type"], "audio/mp4")
+        self.assertEqual(enclosure.attrib["length"], "0")
+
+    def test_merge_fills_metadata_from_same_url_copy(self):
+        episodes = podcast_archiver.deduplicate_episodes([
+            {"guid": "g1", "url": "https://x.example/ep.mp3",
+             "title": "Ep", "published_date": "2025-01-01"},
+            {"guid": "g1", "url": "https://x.example/ep.mp3?utm_source=feed",
+             "title": "Ep", "published_date": "2025-01-01",
+             "enclosure_type": "audio/mpeg", "enclosure_length": 4321,
+             "archived_at": "20200101000000"},
+        ])
+
+        self.assertEqual(len(episodes), 1)
+        self.assertEqual(episodes[0]["enclosure_type"], "audio/mpeg")
+        self.assertEqual(episodes[0]["enclosure_length"], 4321)
+
 
 class PodcastDirectoryTests(unittest.TestCase):
     def test_recognizes_common_podcast_urls_without_stealing_other_media(self):

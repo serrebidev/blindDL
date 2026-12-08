@@ -225,27 +225,90 @@ def _duration_seconds(value):
     return None
 
 
+_MIME_TYPE_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+\-]+/[A-Za-z0-9!#$&^_.+\-]+$")
+_ENCLOSURE_TYPE_BY_EXTENSION = {
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".mp4": "video/mp4",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".wav": "audio/wav",
+}
+
+
+def _enclosure_length(value):
+    """Return a valid enclosure length in bytes, or 0 when absent/invalid."""
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    try:
+        return max(0, int(text))
+    except (TypeError, ValueError):
+        try:
+            number = float(text)
+        except (TypeError, ValueError):
+            return 0
+        return max(0, int(number)) if number.is_integer() else 0
+
+
+def _enclosure_type(value, url=""):
+    """Return a valid enclosure MIME type, guessing from *url* if needed."""
+    text = str(value or "").strip()
+    if _MIME_TYPE_RE.match(text):
+        return text
+    path = urlparse(str(url or "")).path.casefold()
+    for extension, mime_type in _ENCLOSURE_TYPE_BY_EXTENSION.items():
+        if path.endswith(extension):
+            return mime_type
+    return "audio/mpeg"
+
+
 def _episode_media(item, base_url):
+    """Return (url, enclosure_type, enclosure_length) for the selected URL.
+
+    Metadata is taken only from the element that supplied the selected
+    URL, so a later candidate can never lend its type/length to an
+    earlier, different enclosure.
+    """
     candidates = []
     for child in list(item):
         name = _local_name(child.tag)
         if name == "enclosure":
-            candidates.append(child.attrib.get("url"))
+            candidates.append((
+                child.attrib.get("url"),
+                child.attrib.get("type"),
+                child.attrib.get("length"),
+            ))
         elif name == "link" and child.attrib.get("rel", "").casefold() == "enclosure":
-            candidates.append(child.attrib.get("href") or _node_text(child))
+            candidates.append((
+                child.attrib.get("href") or _node_text(child),
+                child.attrib.get("type"),
+                child.attrib.get("length"),
+            ))
         elif name == "content" and child.attrib.get("url"):
             media_type = child.attrib.get("type", "").casefold()
             if not media_type or media_type.startswith(("audio/", "video/")):
-                candidates.append(child.attrib.get("url"))
-    for candidate in candidates:
+                candidates.append((
+                    child.attrib.get("url"),
+                    child.attrib.get("type"),
+                    child.attrib.get("fileSize")
+                    or child.attrib.get("filesize")
+                    or child.attrib.get("length"),
+                ))
+    for candidate, media_type, length in candidates:
         resolved = _http_url(candidate, base_url)
         if resolved:
-            return resolved
+            return (resolved, _enclosure_type(media_type, resolved),
+                    _enclosure_length(length))
     link = _child_text(item, "link")
     if urlparse(link).path.casefold().endswith(
-            (".aac", ".flac", ".m4a", ".mp3", ".mp4", ".ogg", ".opus", ".wav")):
-        return _http_url(link, base_url)
-    return ""
+            tuple(_ENCLOSURE_TYPE_BY_EXTENSION)):
+        resolved = _http_url(link, base_url)
+        if resolved:
+            return resolved, _enclosure_type("", resolved), 0
+    return "", _enclosure_type("", ""), 0
 
 
 def _related_feed_urls(channel, base_url):
@@ -283,7 +346,8 @@ def parse_feed(xml, feed_url, archived_at=""):
     related_urls = _related_feed_urls(channel, feed_url)
     episodes = []
     for item in entries:
-        media_url = _episode_media(item, feed_url)
+        media_url, enclosure_type, enclosure_length = _episode_media(
+            item, feed_url)
         if not media_url:
             continue
         title = _child_text(item, "title") or urlparse(media_url).path.rsplit("/", 1)[-1]
@@ -313,6 +377,8 @@ def parse_feed(xml, feed_url, archived_at=""):
             "published_date": published.date().isoformat() if published else "",
             "duration_s": duration,
             "description": description,
+            "enclosure_type": enclosure_type,
+            "enclosure_length": enclosure_length,
             "source_feed": feed_url,
             "archived_at": archived_at,
             "_published_ts": published.timestamp() if published else 0,
@@ -396,7 +462,20 @@ def deduplicate_episodes(episodes):
     for members in sorted(groups.values(), key=lambda group: group[0]):
         merged = dict(ordered[members[0]])
         for index in members[1:]:
+            # Enclosure type/length describe one specific URL.  Only a
+            # copy whose (normalized) URL is the merged URL -- or a copy
+            # that supplies the merged URL in the first place -- may fill
+            # them in; otherwise an archived copy on another host would
+            # attach its stale metadata to the retained URL.
+            same_media = (
+                _normalized_media_url(ordered[index].get("url"))
+                == _normalized_media_url(merged.get("url"))
+                and bool(merged.get("url"))
+            ) or not merged.get("url")
             for key, value in ordered[index].items():
+                if key in ("enclosure_type", "enclosure_length") \
+                        and not same_media:
+                    continue
                 if not merged.get(key) and value:
                     merged[key] = value
         if len(members) > 1:
@@ -909,8 +988,10 @@ def combined_rss(archive):
             ET.SubElement(item, "description").text = str(episode["description"])
         ET.SubElement(item, "enclosure", {
             "url": str(episode["url"]),
-            "type": "audio/mpeg",
-            "length": "0",
+            "type": _enclosure_type(
+                episode.get("enclosure_type"), episode.get("url")),
+            "length": str(_enclosure_length(
+                episode.get("enclosure_length"))),
         })
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
