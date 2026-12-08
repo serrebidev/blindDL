@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import threading
 import time
@@ -210,13 +211,16 @@ def _duration_seconds(value):
         return None
     try:
         if ":" not in value:
-            return max(0, int(float(value)))
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                return None
+            return max(0, int(parsed))
         parts = [int(part) for part in value.split(":")]
         if len(parts) == 2:
             return max(0, parts[0] * 60 + parts[1])
         if len(parts) == 3:
             return max(0, parts[0] * 3600 + parts[1] * 60 + parts[2])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pass
     return None
 

@@ -121,6 +121,28 @@ class PodcastParsingTests(unittest.TestCase):
         self.assertEqual(feed.episodes[0]["published_date"], "2026-08-23")
         self.assertEqual(feed.related_urls, ["https://new.example/feed.xml"])
 
+    def test_nonfinite_duration_is_unknown_and_episode_is_kept(self):
+        template = (
+            '<?xml version="1.0"?>\n'
+            '<rss version="2.0" '
+            'xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">'
+            '<channel><title>Show</title>'
+            '<item><title>Valid episode</title><guid>g1</guid>'
+            '<pubDate>Sun, 23 Aug 2026 10:00:00 GMT</pubDate>'
+            '<itunes:duration>%s</itunes:duration>'
+            '<enclosure url="https://example.com/ep.mp3" '
+            'type="audio/mpeg" /></item></channel></rss>')
+        for bad in ("Infinity", "-Infinity", "inf", "1e999"):
+            with self.subTest(duration=bad):
+                feed = podcast_archiver.parse_feed(
+                    (template % bad).encode(),
+                    "https://example.com/feed.xml")
+                self.assertEqual(len(feed.episodes), 1)
+                self.assertEqual(feed.episodes[0]["title"], "Valid episode")
+                self.assertEqual(
+                    feed.episodes[0]["url"], "https://example.com/ep.mp3")
+                self.assertIsNone(feed.episodes[0]["duration_s"])
+
     def test_atom_enclosures_are_playable(self):
         feed = podcast_archiver.parse_feed(ATOM, "https://atom.example/feed")
 
