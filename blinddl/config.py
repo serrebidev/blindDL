@@ -6,6 +6,7 @@
 
 import copy
 import json
+import math
 import os
 import threading
 
@@ -334,7 +335,7 @@ class Config:
         try:
             with open(self.path, encoding="utf-8") as f:
                 saved = json.load(f)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return
         if not isinstance(saved, dict):
             return
@@ -348,17 +349,27 @@ class Config:
             elif isinstance(default, int):
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
                     continue
-                value = int(value)
+                if isinstance(value, float) and not math.isfinite(value):
+                    continue
+                try:
+                    value = int(value)
+                except (OverflowError, ValueError):
+                    continue
             elif isinstance(default, float):
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
                     continue
-                value = float(value)
+                try:
+                    value = float(value)
+                except (OverflowError, ValueError):
+                    continue
+                if not math.isfinite(value):
+                    continue
             elif not isinstance(value, type(default)):
                 continue
             self.data[key] = value
         try:
             from_version = int(saved.get("config_version", 0) or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             from_version = 0
         self._migrate(from_version)
 

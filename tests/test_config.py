@@ -58,6 +58,48 @@ class ConfigLoadTests(unittest.TestCase):
         ):
             return config_module.Config()
 
+    def _load_raw(self, raw):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name) / "config.json"
+        path.write_bytes(raw)
+        with mock.patch.object(
+            config_module, "app_data_dir", return_value=temporary.name
+        ):
+            return config_module.Config()
+
+    def test_invalid_utf8_falls_back_to_defaults(self):
+        config = self._load_raw(b"\xff\xfe{\"max_concurrent\": 9}")
+
+        self.assertEqual(config["max_concurrent"], 4)
+        self.assertEqual(config["search_timeout_s"], 30)
+
+    def test_nonfinite_int_field_is_skipped_and_valid_fields_kept(self):
+        config = self._load_raw(
+            b'{"search_timeout_s": 1e999, "max_concurrent": 9}'
+        )
+
+        self.assertEqual(config["search_timeout_s"], 30)
+        self.assertEqual(config["max_concurrent"], 9)
+
+    def test_nonfinite_float_fields_are_skipped_and_valid_fields_kept(self):
+        config = self._load_raw(
+            b'{"playback_rate": 1e999, "torrent_seed_ratio": NaN,'
+            b' "text_scale": 1.5}'
+        )
+
+        self.assertEqual(config["playback_rate"], 1.0)
+        self.assertEqual(config["torrent_seed_ratio"], 2.0)
+        self.assertEqual(config["text_scale"], 1.5)
+
+    def test_nonfinite_config_version_still_migrates(self):
+        config = self._load_raw(
+            b'{"config_version": 1e999, "search_timeout_s": 12}'
+        )
+
+        self.assertEqual(config["search_timeout_s"], 12)
+        self.assertEqual(config["config_version"], config_module.CONFIG_VERSION)
+
     def test_wrong_shaped_json_falls_back_to_defaults(self):
         config = self._load(["not", "a", "mapping"])
 
