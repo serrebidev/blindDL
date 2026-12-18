@@ -222,6 +222,12 @@ DEFAULTS = {
     # Anna's Archive membership key. Empty means downloads are resolved
     # through the public LibGen mirrors instead of the fast partner servers.
     "annas_archive_key": "",
+    # Z-Library session: the remix_userid/remix_userkey pair its mobile API
+    # returns at login (Settings, Accounts). The password is never stored.
+    # Empty means Z-Library contributes nothing to a book search.
+    "zlibrary_userid": "",
+    "zlibrary_userkey": "",
+    "zlibrary_domain": "",
     # Master privacy/content switch. Adult integrations are hidden until the
     # user explicitly enables them in Settings.
     "adult_sites_enabled": False,

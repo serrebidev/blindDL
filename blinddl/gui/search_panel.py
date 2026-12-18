@@ -1893,6 +1893,7 @@ class SearchPanel(wx.Panel):
                     stop=stop,
                     sources=sources,
                     order=order,
+                    zlibrary=book_backend.zlibrary_session(self.frame.config),
                 )
                 # on_library already delivered these.
                 items = []

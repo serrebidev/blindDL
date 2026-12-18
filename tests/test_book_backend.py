@@ -302,6 +302,91 @@ class AnnasArchiveTests(unittest.TestCase):
             url, f"https://libgen.li/get.php?md5={md5}&key=TESTKEY")
 
 
+class LibGenSourceTests(unittest.TestCase):
+    PAGE = (
+        '<table><tr><td>ID</td><td>Title</td></tr>'
+        '<tr><td><a href="series.php?id=1">Dune</a> '
+        '<a data-toggle="tooltip" title="Add/Edit<br>" '
+        'href="edition.php?id=42">Dune</a><br>'
+        '<a title="x" href="edition.php?id=42">'
+        '<font color="green">9780441172719</font></a></td>'
+        '<td>Frank Herbert (Author)</td><td>Ace</td><td>1990</td>'
+        '<td>English</td>'
+        '<td>896</td><td>1.2 MB</td><td>epub</td>'
+        '<td><a href="/get.php?md5=' + "a" * 32 + '">Libgen</a></td></tr>'
+        '<tr><td>no file here</td></tr></table>')
+
+    def test_a_row_yields_md5_title_author_format_and_size(self):
+        items = book_backend._parse_libgen_rows(self.PAGE)
+
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["source"], book_backend.SOURCE_LIBGEN)
+        self.assertEqual(item["md5"], "a" * 32)
+        self.assertEqual(item["title"], "Dune")
+        self.assertEqual(item["author"], "Frank Herbert")
+        self.assertEqual(item["year"], "1990")
+        self.assertEqual(item["format"], "EPUB")
+        self.assertAlmostEqual(item["size_bytes"], int(1.2 * 1024 ** 2))
+        self.assertIn("edition.php?id=42", item["url"])
+
+    def test_search_tries_the_next_mirror_when_one_fails(self):
+        with mock.patch.object(
+                annas_backend, "_get",
+                side_effect=[RuntimeError("down"),
+                             _Response(text=self.PAGE)]) as get:
+            items = book_backend.search_libgen("dune")
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(get.call_count, 2)
+
+    def test_a_libgen_row_resolves_through_the_mirror_cascade(self):
+        item = {"source": book_backend.SOURCE_LIBGEN, "md5": "a" * 32,
+                "format": "EPUB", "size_bytes": 10}
+        with mock.patch.object(
+                annas_backend, "libgen_download_url",
+                return_value="https://libgen.li/get.php?key=1") as resolve:
+            url, book_format, size = book_backend._resolve(item)
+
+        self.assertEqual(url, "https://libgen.li/get.php?key=1")
+        self.assertEqual((book_format, size), ("EPUB", 10))
+        resolve.assert_called_once_with("a" * 32)
+
+
+class MotwSourceTests(unittest.TestCase):
+    ENTRY = {
+        "_id": "book-1", "title": "Moby-Dick", "authors": ["Herman Melville"],
+        "pubdate": "1851-10-18T05:00:00Z", "baseurl": "/files/quintus",
+        "library_url": "/files/quintus/",
+        "formats": [
+            {"format": "pdf", "dir_path": "Herman Melville/Moby-Dick (1)/",
+             "file_name": "Moby-Dick.pdf", "size": 900},
+            {"format": "epub", "dir_path": "Herman Melville/Moby-Dick (1)/",
+             "file_name": "Moby-Dick - Herman Melville.epub", "size": 500},
+        ],
+    }
+
+    def test_the_most_readable_file_is_the_download(self):
+        url, book_format, size = book_backend._motw_file(self.ENTRY)
+
+        self.assertTrue(url.endswith("Moby-Dick%20-%20Herman%20Melville.epub"))
+        self.assertEqual((book_format, size), (book_backend.FORMAT_EPUB, 500))
+
+    def test_search_maps_the_api_items(self):
+        with mock.patch.object(
+                annas_backend, "_get",
+                return_value=_Response(payload={"_items": [self.ENTRY]})):
+            items = book_backend.search_motw("moby dick")
+
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["source"], book_backend.SOURCE_MOTW)
+        self.assertEqual(item["author"], "Herman Melville")
+        self.assertEqual(item["year"], "1851")
+        self.assertTrue(item["download_url"].startswith(
+            book_backend.MOTW_URL + "/files/quintus/"))
+
+
 class DownloadTests(unittest.TestCase):
     def test_truncated_book_with_valid_header_is_removed(self):
         response = _Response(content=b"PK\x03\x04half",

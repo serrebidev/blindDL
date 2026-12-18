@@ -13,7 +13,18 @@ than a scanned PDF ever will, and drops book-finder's pypdf/rapidfuzz
 dependencies -- the matching is difflib, and integrity checking is done on
 the file's magic bytes.
 
-Every source is a public, key-less API serving public-domain or open-access
+Library Genesis is searched directly as well as serving Anna's Archive
+downloads, and Memory of the World adds its federated Calibre libraries;
+both are key-less and answer the curl_cffi transport annas_backend already
+uses. Z-Library joins through its own mobile API once the user signs in
+(zlibrary_backend); Sci-Hub and WeLib stay out: re-probed while Anna's
+Archive was down (December 2026), every Sci-Hub mirror answered with a
+robot or browser check and WeLib's book pages redirect to a human-
+verification page, so a search there could only offer downloads that fail.
+Dokumen.pub was measured too: its search answers, but its relevance is
+full-text noise and its download path bounces back to the book page.
+
+Every other source is a public, key-less API serving public-domain or open-access
 material. Internet Archive items that are lending-only ("access-restricted")
 are filtered out: their files answer 401, so listing them would only offer
 the user downloads that cannot happen.
@@ -25,6 +36,7 @@ on_site.
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import threading
@@ -35,7 +47,7 @@ from urllib.parse import quote
 
 import requests
 
-from . import annas_backend, search_order
+from . import annas_backend, search_order, zlibrary_backend
 from .annas_backend import SOURCE_ANNAS
 from .search_order import (
     ORDER_POPULAR,
@@ -47,12 +59,18 @@ SOURCE_ARCHIVE = "Internet Archive"
 SOURCE_OPENLIBRARY = "Open Library"
 SOURCE_GUTENBERG = "Project Gutenberg"
 SOURCE_STANDARD = "Standard Ebooks"
+SOURCE_LIBGEN = "Library Genesis"
+SOURCE_MOTW = "Memory of the World"
+SOURCE_ZLIBRARY = zlibrary_backend.SOURCE_ZLIBRARY
 ALL_SOURCES = [
     SOURCE_ARCHIVE,
     SOURCE_OPENLIBRARY,
     SOURCE_GUTENBERG,
     SOURCE_STANDARD,
     SOURCE_ANNAS,
+    SOURCE_LIBGEN,
+    SOURCE_MOTW,
+    SOURCE_ZLIBRARY,
 ]
 
 # Finished books land in this subfolder of the download directory, so a book
@@ -114,6 +132,13 @@ ORDER_SUPPORT = {
     SOURCE_GUTENBERG: frozenset({ORDER_RECENT, ORDER_POPULAR}),
     SOURCE_STANDARD: frozenset(),
     SOURCE_ANNAS: frozenset({ORDER_RECENT}),
+    # Library Genesis sorts its own catalogue by the date a file arrived;
+    # Memory of the World's search takes no sort at all.
+    SOURCE_LIBGEN: frozenset({ORDER_RECENT}),
+    SOURCE_MOTW: frozenset(),
+    # Z-Library's EAPI search is asked for best match; blindDL does not
+    # send it an order of its own.
+    SOURCE_ZLIBRARY: frozenset(),
 }
 
 
@@ -589,6 +614,203 @@ def search_standard_ebooks(query, timeout=HTTP_TIMEOUT_S,
     return items
 
 
+# -- Library Genesis ---------------------------------------------------------
+
+# The mirrors open-slum.org watches; the same hosts annas_backend already
+# downloads from, here asked for their own catalogue search (index.php,
+# main tab). Anna's Archive indexes this same catalogue, so a direct search
+# is the fallback when Anna's is degraded -- and it answers for records
+# Anna's search page did not surface.
+LIBGEN_SEARCH_HOSTS = ("libgen.li", "libgen.vg", "libgen.bz",
+                       "libgen.gl", "libgen.la")
+_LIBGEN_MD5_RE = re.compile(r"md5=([0-9a-f]{32})")
+_LIBGEN_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL)
+_LIBGEN_CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL)
+# The edition anchor carries tooltip attributes (one holding a literal
+# <br>) before its href, so the match starts at the href itself.
+_LIBGEN_TITLE_RE = re.compile(
+    r'href="edition\.php\?id=(\d+)"[^>]*>(.*?)</a>', re.DOTALL)
+_LIBGEN_ROLE_RE = re.compile(r"\s*\((?:Author|Editor|Translator|aut|edt)\)")
+_LIBGEN_SIZE_RE = re.compile(r"([\d.]+)\s*(KB|MB|GB|B)", re.IGNORECASE)
+
+
+def _libgen_text(fragment):
+    return html.unescape(re.sub(
+        r"\s+", " ", re.sub(r"<[^>]+>", " ", fragment or ""))).strip()
+
+
+def _parse_libgen_size(text):
+    match = _LIBGEN_SIZE_RE.search(text or "")
+    if not match:
+        return 0
+    scale = {"b": 1, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3}
+    try:
+        return int(float(match.group(1)) * scale[match.group(2).lower()])
+    except (KeyError, ValueError):
+        return 0
+
+
+def _parse_libgen_rows(body):
+    """One row per book out of a Library Genesis main-tab results page."""
+    items = []
+    for row in _LIBGEN_ROW_RE.findall(body or ""):
+        md5_match = _LIBGEN_MD5_RE.search(row)
+        if not md5_match:
+            continue
+        cells = [_libgen_text(cell) for cell in _LIBGEN_CELL_RE.findall(row)]
+        # Main tab columns: title, author, publisher, year, language,
+        # pages, size, extension, mirrors.
+        if len(cells) < 8:
+            continue
+        # One edition is linked twice: by its title, then by its ISBN in
+        # green. The first text per edition is the title.
+        titles = []
+        seen_editions = set()
+        for match in _LIBGEN_TITLE_RE.finditer(row):
+            text = _libgen_text(match.group(2))
+            if text and match.group(1) not in seen_editions:
+                seen_editions.add(match.group(1))
+                titles.append((match.group(1), text))
+        edition_id, title = titles[0] if titles else ("", cells[0])
+        if not title:
+            continue
+        year_match = re.search(r"\b(1[5-9]\d{2}|20\d{2})\b", cells[3])
+        author = _LIBGEN_ROLE_RE.sub("", cells[1]).replace("[...]", "")
+        author = re.sub(r"\s*;\s*", "; ", author).strip(" ;")
+        items.append(_item(
+            SOURCE_LIBGEN, md5_match.group(1), title, author,
+            year=year_match.group(1) if year_match else "",
+            format=cells[7].upper(),
+            size_bytes=_parse_libgen_size(cells[6]),
+            url=(f"https://libgen.li/edition.php?id={edition_id}"
+                 if edition_id else "https://libgen.li/"),
+            md5=md5_match.group(1),
+        ))
+    return items
+
+
+def search_libgen(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
+    """Search Library Genesis directly, mirror by mirror until one answers."""
+    params = {"req": query, "res": 100, "curtab": "m"}
+    if search_order.normalize(order) == ORDER_RECENT:
+        params.update({"order": "time_added", "ordermode": "desc"})
+    last_error = None
+    for host in LIBGEN_SEARCH_HOSTS:
+        try:
+            # The mirrors fingerprint their clients the way Anna's Archive
+            # does, so the same curl_cffi transport serves the search.
+            response = annas_backend._get(
+                f"https://{host}/index.php", params=params, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - try the next mirror
+            last_error = exc
+            continue
+        items = _parse_libgen_rows(response.text)
+        if items:
+            return items
+        last_error = RuntimeError(f"{host} returned no results")
+    if last_error is not None:
+        raise last_error
+    return []
+
+
+# -- Memory of the World -----------------------------------------------------
+
+# Memory of the World is a federation of personal Calibre libraries behind
+# one search API (the same Eve JSON its own page reads). Plain requests get
+# a 403 there; the curl_cffi transport Anna's Archive already needs is
+# accepted, so it is reused rather than adding a second client.
+MOTW_URL = "https://library.memoryoftheworld.org"
+_MOTW_FORMATS = {
+    "epub": FORMAT_EPUB, "txt": FORMAT_TEXT, "text": FORMAT_TEXT,
+    "pdf": FORMAT_PDF, "mobi": FORMAT_KINDLE, "azw3": FORMAT_KINDLE,
+}
+
+
+def _motw_file(entry):
+    """(download URL, format label, size) for a book's most readable file."""
+    best = None
+    for offered in entry.get("formats") or ():
+        raw = str(offered.get("format") or "").lower()
+        label = _MOTW_FORMATS.get(raw, raw.upper())
+        rank = (FORMAT_PREFERENCE.index(label)
+                if label in FORMAT_PREFERENCE else len(FORMAT_PREFERENCE))
+        if best is None or rank < best[0]:
+            best = (rank, offered, label)
+    if best is None:
+        return "", "", 0
+    _rank, offered, label = best
+    path = quote(
+        f"{entry.get('baseurl') or ''}/"
+        f"{offered.get('dir_path') or ''}{offered.get('file_name') or ''}",
+        safe="/")
+    try:
+        size = int(offered.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    return f"{MOTW_URL}{path}", label, size
+
+
+def _motw_search(field, query, timeout):
+    response = annas_backend._get(
+        f"{MOTW_URL}/search/{field}/{quote(str(query), safe='')}",
+        params={"limit": SEARCH_ROWS}, timeout=timeout)
+    response.raise_for_status()
+    items = []
+    for entry in response.json().get("_items") or ():
+        url, book_format, size = _motw_file(entry)
+        if not url:
+            continue
+        pubdate = str(entry.get("pubdate") or "")
+        items.append(_item(
+            SOURCE_MOTW, str(entry.get("_id") or entry.get("title") or ""),
+            entry.get("title"),
+            ", ".join(str(a) for a in entry.get("authors") or () if a),
+            year=pubdate[:4] if pubdate[:4].isdigit() else "",
+            format=book_format, size_bytes=size, download_url=url,
+            url=f"{MOTW_URL}{entry.get('library_url') or '/'}",
+        ))
+    return items
+
+
+def search_motw(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
+    """Search Memory of the World's federated Calibre libraries."""
+    items = _motw_search("title", query, timeout)
+    if len(items) < 5:
+        # A title search misses "moby dick melville" the same way the
+        # Archive's did; the author's name is the other half of the query.
+        tokens = str(query).split()
+        if len(tokens) > 1:
+            seen = {item["identifier"] for item in items}
+            for entry in _motw_search("authors", tokens[-1], timeout):
+                if entry["identifier"] not in seen:
+                    items.append(entry)
+    return items
+
+
+# -- Z-Library ---------------------------------------------------------------
+
+
+def search_zlibrary(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE,
+                    session=None):
+    """Search Z-Library, with the stored session when there is one.
+
+    The API answers anonymously too, so rows appear before any sign-in;
+    only downloading one asks for the session (Settings, Accounts).
+    """
+    items = []
+    for book in zlibrary_backend.search(query, session, timeout=timeout):
+        items.append(_item(
+            SOURCE_ZLIBRARY, f"{book['book_id']}:{book['hash']}",
+            book["title"], book["author"],
+            year=book["year"], format=book["format"],
+            size_bytes=book["size_bytes"],
+            url=(f"https://{session.get('domain') or 'z-lib.gd'}"
+                 f"/book/{book['book_id']}/{book['hash']}.html"),
+            book_id=book["book_id"], book_hash=book["hash"],
+        ))
+    return items
+
+
 # -- Anna's Archive --------------------------------------------------------
 
 
@@ -627,11 +849,26 @@ _SEARCHERS = {
     SOURCE_GUTENBERG: search_gutenberg,
     SOURCE_STANDARD: search_standard_ebooks,
     SOURCE_ANNAS: search_annas,
+    SOURCE_LIBGEN: search_libgen,
+    SOURCE_MOTW: search_motw,
+    SOURCE_ZLIBRARY: search_zlibrary,
 }
 
 
+def zlibrary_session(config):
+    """The stored Z-Library session pair out of a config mapping, or None."""
+    if not config:
+        return None
+    session = {
+        "userid": config.get("zlibrary_userid", ""),
+        "userkey": config.get("zlibrary_userkey", ""),
+        "domain": config.get("zlibrary_domain", ""),
+    }
+    return session if zlibrary_backend.signed_in(session) else None
+
+
 def search(query, timeout_s=SEARCH_TIMEOUT_S, on_site=None, stop=None,
-           sources=None, order=ORDER_RELEVANCE):
+           sources=None, order=ORDER_RELEVANCE, zlibrary=None):
     """Search the chosen book sources at once and return after timeout_s.
 
     Same contract as musicdl_backend.search. sources is a list of book source
@@ -658,12 +895,15 @@ def search(query, timeout_s=SEARCH_TIMEOUT_S, on_site=None, stop=None,
         try:
             searcher = _SEARCHERS[source]
             try:
-                rows = searcher(query, order=order)
+                if source == SOURCE_ZLIBRARY:
+                    rows = searcher(query, order=order, session=zlibrary)
+                else:
+                    rows = searcher(query, order=order)
             except TypeError as exc:
                 # Keep test doubles and third-party source extensions written
                 # for the pre-order call shape working. Do not swallow a
                 # TypeError raised inside a current searcher.
-                if "unexpected keyword argument 'order'" not in str(exc):
+                if "unexpected keyword argument" not in str(exc):
                     raise
                 rows = searcher(query)
             # Ranking is the expensive half, and a search the user has
@@ -736,6 +976,18 @@ def _resolve(item, config=None):
         key = (config or {}).get("annas_archive_key", "") if config else ""
         url = annas_backend.resolve_download(item["md5"], member_key=key)
         return url, item.get("format") or "", int(item.get("size_bytes") or 0)
+    if item.get("source") == SOURCE_LIBGEN:
+        # A Library Genesis row is its own MD5; the keyed mirror link is
+        # resolved the same way Anna's Archive's LibGen fall-back resolves it.
+        url = annas_backend.libgen_download_url(item["md5"])
+        if not url:
+            raise RuntimeError(
+                "No Library Genesis mirror would serve that file.")
+        return url, item.get("format") or "", int(item.get("size_bytes") or 0)
+    if item.get("source") == SOURCE_ZLIBRARY:
+        url = zlibrary_backend.download_url(
+            item["book_id"], item["book_hash"], zlibrary_session(config))
+        return url, item.get("format") or "", int(item.get("size_bytes") or 0)
     identifier = item.get("identifier")
     if not identifier:
         raise RuntimeError("That result carries no downloadable file.")
@@ -787,10 +1039,13 @@ def _verify(path, extension, expected_size=0):
             "asking for a browser check.")
 
 
-def _open_stream(url, source):
+def _open_stream(url, source, config=None):
     """Start the download, through whichever client that source needs."""
-    if source == SOURCE_ANNAS:
-        # LibGen and Anna's Archive both fingerprint their clients.
+    if source == SOURCE_ZLIBRARY:
+        return zlibrary_backend.open_stream(url, zlibrary_session(config))
+    if source in (SOURCE_ANNAS, SOURCE_LIBGEN, SOURCE_MOTW):
+        # LibGen, Anna's Archive and Memory of the World all fingerprint
+        # their clients.
         return annas_backend.open_stream(url)
     return _http().get(url, stream=True, timeout=HTTP_TIMEOUT_S,
                        allow_redirects=True)
@@ -816,7 +1071,7 @@ def download(item, out_dir, config=None, progress_cb=None, cancel_event=None):
     partial = path + ".part"
 
     try:
-        response = _open_stream(url, item.get("source"))
+        response = _open_stream(url, item.get("source"), config)
         try:
             response.raise_for_status()
             content_length = int(

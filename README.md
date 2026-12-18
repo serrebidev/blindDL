@@ -167,7 +167,7 @@ Books prefer EPUB and plain text over scanned PDFs, land in a `Books` subfolder,
 
 **The Download queue tab** (Ctrl+5) is a shelf for what you found and are not ready to download. Ctrl+Shift+Q, the Add to download queue button, or the result's context menu puts the selected rows on it, with everything the search knew about them. They stay there across restarts; Preview and Play full song work there exactly as they do in the results list, so you can decide later and by ear. Download selected or Download all hands them to the Downloads tab and takes them off the queue, and Delete removes a row without downloading it. An album kept this way stays one row until you ask for it, so a whole discography can be shelved in one press.
 
-Ctrl+Shift+S chooses which sites each source searches, and newly supported sites are enabled automatically. Anna's Archive results resolve through the public LibGen mirrors; if you have a membership, put its key in Settings to use the fast partner servers instead.
+Ctrl+Shift+S chooses which sites each source searches, and newly supported sites are enabled automatically. Anna's Archive results resolve through the public LibGen mirrors; if you have a membership, put its key in Settings to use the fast partner servers instead. Book searches also ask Library Genesis directly and Memory of the World's federated Calibre libraries, so a book still turns up when Anna's Archive is having a bad day. Z-Library is in the book search too: its catalogue answers without an account, and downloading from it uses your own Z-Library sign-in — Settings, Accounts, Z-Library, where blindDL keeps only the session the site returns and never your password.
 
 ## Podcast archiver
 

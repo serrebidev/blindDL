@@ -44,6 +44,8 @@ class SourcesDialog(wx.Dialog):
         self.book_check_list = self._checkbox_list(
             self.book_sources,
             [book_backend.source_label(source)
+             + (" (account required to download)"
+                if source == book_backend.SOURCE_ZLIBRARY else "")
              for source in self.book_sources],
             "Book libraries",
             "Space toggles a library. Context Menu selects or clears all.",

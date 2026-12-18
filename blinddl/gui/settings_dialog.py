@@ -22,6 +22,7 @@ from .. import (
     torrent_engine,
     youtube_account,
     ytdlp_backend,
+    zlibrary_backend,
 )
 from ..global_hotkey import parse_hotkey
 from . import media_player, sounds
@@ -1423,6 +1424,34 @@ class SettingsDialog(wx.Dialog):
         sizer.Add(self._heading(page, "Anna's Archive"), 0, wx.TOP | wx.LEFT, 12)
         _row(sizer, annas_label, self.annas_text)
 
+        sizer.Add(self._heading(page, "Z-Library"), 0, wx.TOP | wx.LEFT, 12)
+        self.zlibrary_status = wx.StaticText(
+            page, label=self._zlibrary_status_text())
+        self.zlibrary_status.SetName("Z-Library sign-in status")
+        sizer.Add(self.zlibrary_status, 0, wx.ALL, 8)
+        zemail_label = wx.StaticText(page, label="&Email:")
+        self.zlibrary_email = wx.TextCtrl(page)
+        self.zlibrary_email.SetName("Z-Library email")
+        self.zlibrary_email.SetHelpText(
+            "Your Z-Library account email. It is used only for the sign-in "
+            "call and is not stored.")
+        _row(sizer, zemail_label, self.zlibrary_email)
+        zpassword_label = wx.StaticText(page, label="&Password:")
+        self.zlibrary_password = wx.TextCtrl(page, style=wx.TE_PASSWORD)
+        self.zlibrary_password.SetName("Z-Library password")
+        self.zlibrary_password.SetHelpText(
+            "Your Z-Library password. blindDL never stores it; signing in "
+            "keeps only the session the site returns.")
+        _row(sizer, zpassword_label, self.zlibrary_password)
+        self.zlibrary_btn = wx.Button(page, label=self._zlibrary_label())
+        self.zlibrary_btn.SetName("Z-Library account")
+        self.zlibrary_btn.SetHelpText(
+            "Signs in to Z-Library so book searches can include it. "
+            "Signed in, this signs out and forgets the stored session.")
+        self.zlibrary_btn.Bind(wx.EVT_BUTTON, self._on_zlibrary_account)
+        sizer.Add(self.zlibrary_btn, 0, wx.ALL, 8)
+        self._refresh_zlibrary()
+
         sizer.Add(self._heading(page, "Adult sites"), 0, wx.TOP | wx.LEFT, 12)
         sizer.Add(self.adult_sites_check, 0, wx.ALL, 8)
         sizer.Add(onlyfans_label, 0, wx.TOP | wx.LEFT, 8)
@@ -1578,6 +1607,59 @@ class SettingsDialog(wx.Dialog):
                 "now on.",
                 "blindDL", wx.YES_NO | wx.ICON_QUESTION, self) == wx.YES:
             panel.follow(youtube_account.SUBSCRIPTIONS_URL)
+
+    def _zlibrary_signed_in(self):
+        return bool(self.config.get("zlibrary_userid")
+                    and self.config.get("zlibrary_userkey"))
+
+    def _zlibrary_status_text(self):
+        if self._zlibrary_signed_in():
+            domain = self.config.get("zlibrary_domain") or "z-lib.gd"
+            return f"Signed in to Z-Library (via {domain})."
+        return "Not signed in to Z-Library."
+
+    def _zlibrary_label(self):
+        return ("Sign out of &Z-Library" if self._zlibrary_signed_in()
+                else "Sign in to &Z-Library")
+
+    def _refresh_zlibrary(self):
+        self.zlibrary_status.SetLabel(self._zlibrary_status_text())
+        self.zlibrary_btn.SetLabel(self._zlibrary_label())
+        self.zlibrary_email.Enable(not self._zlibrary_signed_in())
+        self.zlibrary_password.Enable(not self._zlibrary_signed_in())
+
+    def _on_zlibrary_account(self, event):
+        """Sign in to Z-Library; the password is used once and never stored."""
+        announce = getattr(self.frame, "announce", None) or (lambda _t: None)
+        if self._zlibrary_signed_in():
+            self.config["zlibrary_userid"] = ""
+            self.config["zlibrary_userkey"] = ""
+            self.config["zlibrary_domain"] = ""
+            self.config.save()
+            self._refresh_zlibrary()
+            announce("Signed out of Z-Library.")
+            return
+        email = self.zlibrary_email.GetValue().strip()
+        password = self.zlibrary_password.GetValue()
+        if not email or not password:
+            wx.MessageBox(
+                "Enter your Z-Library email and password first.",
+                "blindDL", wx.OK | wx.ICON_ERROR, self)
+            return
+        try:
+            with wx.BusyCursor():
+                session = zlibrary_backend.login(email, password)
+        except Exception as exc:  # noqa: BLE001 - the server's own refusal
+            wx.MessageBox(f"Could not sign in to Z-Library: {exc}",
+                          "blindDL", wx.OK | wx.ICON_ERROR, self)
+            return
+        self.config["zlibrary_userid"] = session["userid"]
+        self.config["zlibrary_userkey"] = session["userkey"]
+        self.config["zlibrary_domain"] = session["domain"]
+        self.config.save()
+        self.zlibrary_password.SetValue("")
+        self._refresh_zlibrary()
+        announce("Signed in to Z-Library.")
 
     def _on_arl_from_browser(self, event):
         """Read the Deezer arl cookie from a signed-in browser."""

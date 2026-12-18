@@ -51,6 +51,8 @@ LIBGEN_MIRRORS = (
     "https://libgen.li",
     "https://libgen.vg",
     "https://libgen.bz",
+    "https://libgen.gl",
+    "https://libgen.la",
 )
 # The fingerprint curl_cffi presents. Both sites reject anything that does
 # not look like a current browser.
