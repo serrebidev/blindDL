@@ -73,9 +73,12 @@ def tracking_requirements(files: list[Path]) -> list[str]:
     return specifications
 
 
-def run(*command: str) -> None:
-    print("+", " ".join(command), flush=True)
-    subprocess.run(command, cwd=ROOT, check=True)
+def run(*command: str, attempts: int = 3) -> None:
+    """Run pip again if it fails: it does not retry a clone that timed out."""
+    for left in reversed(range(attempts)):
+        print("+", " ".join(command), flush=True)
+        if subprocess.run(command, cwd=ROOT, check=not left).returncode == 0:
+            return
 
 
 def main() -> int:
