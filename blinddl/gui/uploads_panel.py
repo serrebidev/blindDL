@@ -17,6 +17,7 @@ import wx
 
 from .. import soulseek_backend, torrent_engine
 from ..runtime import open_folder
+from .listctrl import ListCtrl
 
 
 def _size(value):
@@ -70,7 +71,7 @@ class UploadsPanel(wx.Panel):
         self.refresh()
 
     def _make_list(self, name, help_text):
-        control = wx.ListCtrl(self, style=wx.LC_REPORT)
+        control = ListCtrl(self, style=wx.LC_REPORT)
         control.SetName(name)
         control.SetHelpText(help_text)
         for index, heading in enumerate(COLUMNS):

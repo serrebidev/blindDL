@@ -15,6 +15,7 @@ import threading
 import wx
 
 from .. import soulseek_backend
+from .listctrl import ListCtrl
 
 
 class FriendsPanel(wx.Panel):
@@ -39,7 +40,7 @@ class FriendsPanel(wx.Panel):
         username_row.Add(self.remove_friend_button, 0)
 
         friends_label = wx.StaticText(self, label="&Friends:")
-        self.friends_list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
+        self.friends_list = ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
         self.friends_list.SetName("Soulseek friends")
         self.friends_list.SetHelpText(
             "Select a friend to address a private message to them on the "

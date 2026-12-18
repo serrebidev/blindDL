@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import copy
+import ctypes
 from collections import deque
 from contextlib import nullcontext
 import logging
@@ -51,6 +52,7 @@ with mock.patch("logging.FileHandler", return_value=logging.NullHandler()):
     from blinddl.config import DEFAULTS
     from blinddl.gui.downloads_panel import DownloadsPanel
     from blinddl.gui.item_picker_dialog import ItemPickerDialog
+    from blinddl.gui.listctrl import ListCtrl
     from blinddl.gui.library_panel import (
         LibraryPanel,
         discover_library,
@@ -5376,6 +5378,52 @@ class GuiInteractionTests(unittest.TestCase):
         self.assertEqual(panel.results_list.GetItemCount(), 0)
         panel.Destroy()
 
+    @unittest.skipUnless("__WXGTK__" in wx.PlatformInfo, "GTK only")
+    def test_results_are_visible_to_linux_screen_readers(self):
+        """wxWidgets draws wx.ListCtrl itself on GTK and reports no rows."""
+        panel = SearchPanel(self.host, self.frame)
+        panel.result_engine = ENGINE_MUSIC
+        panel.results = [{"title": "Alpha", "kind": "music"}]
+        panel._render_results(ENGINE_MUSIC)
+        gtk = ctypes.CDLL("libgtk-3.so.0")
+        atk = ctypes.CDLL("libatk-1.0.so.0")
+        for function, result in (
+            (gtk.gtk_bin_get_child, ctypes.c_void_p),
+            (gtk.gtk_widget_get_accessible, ctypes.c_void_p),
+            (atk.atk_object_ref_accessible_child, ctypes.c_void_p),
+            (atk.atk_object_get_name, ctypes.c_char_p),
+        ):
+            function.argtypes = [ctypes.c_void_p]
+            function.restype = result
+        atk.atk_object_ref_accessible_child.argtypes = [
+            ctypes.c_void_p, ctypes.c_int]
+        table = gtk.gtk_widget_get_accessible(
+            gtk.gtk_bin_get_child(int(panel.results_list.GetGtkWidget())))
+        self.assertEqual(atk.atk_object_get_name(table), b"Search results")
+        # The column headers come first, then the cells row by row.
+        cell = atk.atk_object_ref_accessible_child(
+            table, panel.results_list.GetColumnCount())
+        self.assertEqual(atk.atk_object_get_name(cell), b"Alpha")
+        panel.Destroy()
+
+    @unittest.skipUnless("__WXGTK__" in wx.PlatformInfo, "GTK only")
+    def test_enter_keeps_every_selected_row_on_gtk(self):
+        control = ListCtrl(self.host, style=wx.LC_REPORT)
+        control.InsertColumn(0, "Title")
+        for row in range(3):
+            control.InsertItem(row, str(row))
+            control.Select(row)
+        control.Focus(1)
+        activated = []
+        control.Bind(wx.EVT_LIST_ITEM_ACTIVATED,
+                     lambda event: activated.append(
+                         (event.GetIndex(), control.GetSelectedItemCount())))
+        key = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
+        key.SetKeyCode(wx.WXK_RETURN)
+        control.GetEventHandler().ProcessEvent(key)
+        self.assertEqual(activated, [(1, 3)])
+        control.Destroy()
+
     def test_results_list_keeps_selection_across_a_resort(self):
         panel = SearchPanel(self.host, self.frame)
         panel.result_engine = ENGINE_MUSIC
@@ -5571,7 +5619,7 @@ class GuiInteractionTests(unittest.TestCase):
             "adult_check_list",
         ):
             control = getattr(dialog, attribute)
-            self.assertIsInstance(control, wx.ListCtrl, attribute)
+            self.assertIsInstance(control, ListCtrl, attribute)
             self.assertTrue(control.GetName(), attribute)
             self.assertTrue(hasattr(control, "IsItemChecked"), attribute)
         dialog.Destroy()

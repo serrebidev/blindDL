@@ -15,6 +15,7 @@ from .. import (
     adult_backend, archive_backend, audiobook_backend, book_backend,
     musicdl_backend, torrent_backend,
 )
+from .listctrl import ListCtrl
 
 NEEDS_ACCOUNT = " (account required)"
 UNAVAILABLE = " (provider unavailable)"
@@ -131,7 +132,7 @@ class SourcesDialog(wx.Dialog):
         so sources are listed in a ListCtrl with a checkbox column, the same
         way the Item Picker lists downloads.
         """
-        control = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
+        control = ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
         control.EnableCheckBoxes()
         control.SetName(name)
         control.SetHelpText(help_text)

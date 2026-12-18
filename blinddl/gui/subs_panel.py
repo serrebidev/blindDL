@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import wx
 
 from .. import search_order, subscriptions, ytdlp_backend
+from .listctrl import ListCtrl
 
 
 SUBS_SORT_ADDED = "added"
@@ -255,7 +256,7 @@ class SubsPanel(wx.Panel):
         controls_row.Add(self.interval_spin, 0, wx.RIGHT, 4)
         controls_row.Add(self.interval_button, 0)
 
-        self.list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.list = ListCtrl(self, style=wx.LC_REPORT)
         self.list.SetName("Subscriptions")
         self.list.SetHelpText(
             "Select subscriptions. Context Menu opens actions.")

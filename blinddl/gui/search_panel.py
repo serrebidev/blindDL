@@ -39,6 +39,7 @@ from ..search_kind import KIND_BEST
 from ..search_order import ORDER_RECENT, ORDER_RELEVANCE
 from ..downloader import addition_summary
 from .item_picker_dialog import ItemPickerDialog
+from .listctrl import ListCtrl
 from .media_player import MediaPlayerPanel
 from .podcast_archiver_dialog import PodcastArchiverDialog
 
@@ -981,7 +982,7 @@ def _sorted_results(items, mode, engine=None, order=None):
     return [item for _index, item in sorted(indexed, key=sort_key)]
 
 
-class ResultsList(wx.ListCtrl):
+class ResultsList(ListCtrl):
     """The results list, drawn on demand instead of built row by row.
 
     An all-sites music search asks 57 sources for a page each, so the list

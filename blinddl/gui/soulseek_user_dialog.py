@@ -15,6 +15,7 @@ import wx
 from ..downloader import addition_summary
 
 from .. import soulseek_backend
+from .listctrl import ListCtrl
 
 
 def _format_size(value):
@@ -142,7 +143,7 @@ class UserBrowserDialog(wx.Dialog):
         list_box = wx.BoxSizer(wx.VERTICAL)
         self.path_label = wx.StaticText(self, label="Folder contents:")
         list_box.Add(self.path_label, 0, wx.BOTTOM, 4)
-        self.list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.list = ListCtrl(self, style=wx.LC_REPORT)
         self.list.SetName("Soulseek shared folder list")
         self.list.SetHelpText(
             "Enter opens a folder. Context Menu downloads selected files or folders."

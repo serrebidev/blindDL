@@ -13,6 +13,7 @@ in it. blindDL only ever keeps the endpoint and its API key.
 import wx
 
 from .. import torrent_backend
+from .listctrl import ListCtrl
 
 PROWLARR_HINT = "http://localhost:9696/api/v1/search"
 JACKETT_HINT = ("http://localhost:9117/api/v2.0/indexers/all/results/"
@@ -89,7 +90,7 @@ class FeedsDialog(wx.Dialog):
         sizer = wx.BoxSizer(wx.VERTICAL)
 
         list_label = wx.StaticText(self, label="&Indexers:")
-        self.list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.list = ListCtrl(self, style=wx.LC_REPORT)
         self.list.SetName("My torrent indexers")
         self.list.SetHelpText(
             "Enter edits the selected indexer. Delete removes it. "

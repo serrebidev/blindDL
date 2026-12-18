@@ -21,6 +21,7 @@ import wx
 
 from ..book_backend import BOOK_SUBFOLDER
 from ..runtime import open_file, open_folder
+from .listctrl import ListCtrl
 from .media_player import MediaPlayerPanel
 
 AUDIO_EXTENSIONS = {
@@ -300,7 +301,7 @@ class LibraryPanel(wx.Panel):
         list_box = wx.BoxSizer(wx.VERTICAL)
         self.path_label = wx.StaticText(self, label="Folder contents:")
         list_box.Add(self.path_label, 0, wx.BOTTOM, 4)
-        self.list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.list = ListCtrl(self, style=wx.LC_REPORT)
         self.list.SetName("Library folder contents")
         self.list.SetHelpText(
             "Select one or more folders or files. Enter opens the focused "

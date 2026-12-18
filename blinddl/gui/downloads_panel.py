@@ -33,6 +33,7 @@ from .description_dialog import (
     ACTION_PLAY,
     DescriptionDialog,
 )
+from .listctrl import ListCtrl
 
 COLUMNS = ("Title", "Status", "Progress", "Speed", "ETA", "Error")
 
@@ -67,7 +68,7 @@ class DownloadsPanel(wx.Panel):
         self.SetSizer(sizer)
 
     def _make_list(self, name, help_text):
-        control = wx.ListCtrl(self, style=wx.LC_REPORT)
+        control = ListCtrl(self, style=wx.LC_REPORT)
         control.SetName(name)
         control.SetHelpText(help_text)
         for index, heading in enumerate(COLUMNS):

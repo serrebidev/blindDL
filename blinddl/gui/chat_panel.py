@@ -10,6 +10,7 @@ import threading
 import wx
 
 from .. import soulseek_backend
+from .listctrl import ListCtrl
 
 
 def _clock(timestamp):
@@ -54,7 +55,7 @@ class ChatPanel(wx.Panel):
         ):
             room_row.Add(control, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
 
-        self.rooms_list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.rooms_list = ListCtrl(self, style=wx.LC_REPORT)
         self.rooms_list.SetName("Soulseek chat rooms")
         self.rooms_list.SetHelpText(
             "Public rooms and your remembered public or private rooms. "
@@ -68,7 +69,7 @@ class ChatPanel(wx.Panel):
         self.rooms_list.SetColumnWidth(3, 80)
         self.rooms_list.SetMinSize((-1, 160))
 
-        self.list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.list = ListCtrl(self, style=wx.LC_REPORT)
         self.list.SetName("Soulseek room chat transcript")
         self.list.SetHelpText("Messages received and sent in Soulseek rooms.")
         for index, heading in enumerate(("Time", "Room", "User", "Message")):

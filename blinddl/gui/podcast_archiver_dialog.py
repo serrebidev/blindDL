@@ -13,6 +13,7 @@ import wx
 from .. import podcast_archiver, ytdlp_backend
 from ..downloader import addition_summary
 from .item_picker_dialog import ItemPickerDialog
+from .listctrl import ListCtrl
 
 
 def _is_url(value):
@@ -75,7 +76,7 @@ class PodcastArchiverDialog(wx.Dialog):
             "The maximum number of unique archived versions to inspect for "
             "each feed URL. Five thousand gives the most complete history.")
 
-        self.podcast_list = wx.ListCtrl(
+        self.podcast_list = ListCtrl(
             self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
         self.podcast_list.SetName("Podcasts found")
         self.podcast_list.SetHelpText(

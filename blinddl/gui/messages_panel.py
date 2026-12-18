@@ -17,6 +17,7 @@ import wx
 
 from .. import soulseek_backend
 from .chat_panel import _clock
+from .listctrl import ListCtrl
 
 
 class MessagesPanel(wx.Panel):
@@ -30,7 +31,7 @@ class MessagesPanel(wx.Panel):
         # out in visually: focus a message, Tab once, and you are writing
         # the reply to whoever sent it.
         transcript_label = wx.StaticText(self, label="Private &messages:")
-        self.list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.list = ListCtrl(self, style=wx.LC_REPORT)
         self.list.SetName("Soulseek private message transcript")
         self.list.SetHelpText(
             "Private Soulseek messages received and sent. Selecting a "

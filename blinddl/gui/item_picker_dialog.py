@@ -9,6 +9,7 @@ import threading
 import wx
 
 from .. import preview, ytdlp_backend
+from .listctrl import ListCtrl
 from .media_player import MediaPlayerPanel
 
 
@@ -67,7 +68,7 @@ class ItemPickerDialog(wx.Dialog):
         self._closing = False
 
         prompt = wx.StaticText(self, label=f"Choose from {title}.")
-        self.item_list = wx.ListCtrl(self, style=wx.LC_REPORT)
+        self.item_list = ListCtrl(self, style=wx.LC_REPORT)
         self.item_list.SetName("Items to download")
         self.item_list.SetHelpText(
             "Space ticks the track you are on, and Enter downloads every "
