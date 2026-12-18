@@ -4,7 +4,7 @@
 
 import re as _re
 
-__version__ = "0.28.0"
+__version__ = "0.28.1"
 APP_NAME = "blindDL"
 
 
