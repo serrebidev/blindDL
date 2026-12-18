@@ -26,6 +26,7 @@ from .. import (
 )
 from ..global_hotkey import parse_hotkey
 from . import media_player, sounds
+from .notebook import Notebook
 
 # Label, stored value. "Original" means the file is kept exactly as the site
 # serves it: no ffmpeg pass, no quality lost, whatever container comes down.
@@ -117,7 +118,7 @@ class SettingsDialog(wx.Dialog):
         self.frame = parent
 
         sizer = wx.BoxSizer(wx.VERTICAL)
-        self.notebook = wx.Notebook(self)
+        self.notebook = Notebook(self)
         self.notebook.SetName("Settings pages")
         self.notebook.AddPage(self._downloads_page(), "Downloads")
         self.notebook.AddPage(self._torrents_page(), "Torrents")

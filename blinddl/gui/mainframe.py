@@ -33,6 +33,7 @@ from .friends_panel import FriendsPanel
 from .library_panel import LibraryPanel
 from .media_player import SLEEP_CHOICES
 from .messages_panel import MessagesPanel
+from .notebook import Notebook
 from .podcast_archiver_dialog import PodcastArchiverDialog
 from .queue_panel import QueuePanel
 from .search_panel import SearchPanel
@@ -234,7 +235,7 @@ class MainFrame(wx.Frame):
     # -- UI construction -----------------------------------------------------
 
     def _build_ui(self):
-        self.notebook = wx.Notebook(self)
+        self.notebook = Notebook(self)
         self.url_panel = UrlPanel(self.notebook, self)
         self.search_panel = SearchPanel(self.notebook, self)
         self.queue_panel = QueuePanel(self.notebook, self)

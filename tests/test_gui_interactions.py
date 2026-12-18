@@ -64,6 +64,7 @@ with mock.patch("logging.FileHandler", return_value=logging.NullHandler()):
     from blinddl.gui.mainframe import MainFrame, TAB_DOWNLOADS, TAB_LIBRARY
     from blinddl.gui.friends_panel import FriendsPanel
     from blinddl.gui.messages_panel import MessagesPanel
+    from blinddl.gui.notebook import Notebook
     from blinddl.gui.podcast_archiver_dialog import PodcastArchiverDialog
     from blinddl.gui.queue_panel import QueuePanel
     from blinddl.gui import media_player
@@ -5423,6 +5424,23 @@ class GuiInteractionTests(unittest.TestCase):
         control.GetEventHandler().ProcessEvent(key)
         self.assertEqual(activated, [(1, 3)])
         control.Destroy()
+
+    @unittest.skipUnless("__WXGTK__" in wx.PlatformInfo, "GTK only")
+    def test_ctrl_tab_moves_between_tabs_on_gtk(self):
+        notebook = Notebook(self.host)
+        for title in ("One", "Two", "Three"):
+            notebook.AddPage(wx.TextCtrl(notebook), title)
+        seen = []
+        for shift in (False, False, False, True):
+            key = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
+            key.SetKeyCode(wx.WXK_TAB)
+            key.SetControlDown(True)
+            key.SetShiftDown(shift)
+            # Sent to the page: the key has to work from inside a tab.
+            notebook.GetCurrentPage().GetEventHandler().ProcessEvent(key)
+            seen.append(notebook.GetSelection())
+        self.assertEqual(seen, [1, 2, 0, 2])
+        notebook.Destroy()
 
     def test_results_list_keeps_selection_across_a_resort(self):
         panel = SearchPanel(self.host, self.frame)
