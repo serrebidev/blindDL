@@ -1377,6 +1377,49 @@ class SoulseekAsyncSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batches[0][0]["username"], "peer")
         self.assertIs(client.searches.removed, request)
 
+    async def test_streaming_search_stops_at_the_result_cap(self):
+        # A popular query draws far more files than the list can hold. The
+        # stream must end at the configured cap on its own, in small
+        # batches, instead of flooding the UI until the app stops answering.
+        request = SimpleNamespace(
+            results=[
+                SearchResult(
+                    ticket=1,
+                    username=f"peer{index}",
+                    has_free_slots=True,
+                    avg_speed=100,
+                    queue_size=0,
+                    shared_items=[
+                        _file(f"Music\\Track{index}-{number}.mp3", "mp3")
+                        for number in range(10)
+                    ],
+                )
+                for index in range(10)
+            ]
+        )
+
+        class Searches:
+            async def search(self, query):
+                return request
+
+            def remove_request(self, removed):
+                self.removed = removed
+
+        client = SimpleNamespace(searches=Searches())
+        service = soulseek_backend._Service()
+        service._configure = mock.AsyncMock(return_value=client)
+        batches = []
+
+        items = await service._search(
+            {"max_results": 25}, "query", "audio", 5.0,
+            threading.Event(), on_batch=batches.append,
+        )
+
+        self.assertEqual(items, [])
+        self.assertEqual(sum(len(batch) for batch in batches), 25)
+        self.assertTrue(all(len(batch) <= 250 for batch in batches))
+        self.assertIs(client.searches.removed, request)
+
     async def test_private_and_room_messages_are_sent_and_exposed(self):
         calls = []
 

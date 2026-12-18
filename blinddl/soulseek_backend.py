@@ -2122,30 +2122,52 @@ class _Service:
                     pass
 
         # Streaming search: hand each new result over as the peer answers,
-        # on this service thread, until the caller stops the search. The
-        # caller folds the batches into the UI a few at a time, so a long
-        # Soulseek search never dumps thousands of rows on a screen reader
-        # in one go.
+        # on this service thread, until the caller stops the search or the
+        # configured result cap is reached. The caller folds the batches
+        # into the UI a few at a time, so a long Soulseek search never dumps
+        # thousands of rows on a screen reader in one go. A popular query
+        # can draw over a hundred thousand files; uncapped, that flood is
+        # what froze the app, so the cap the non-streaming path already
+        # honours applies here too, and replies are consumed through a
+        # cursor instead of being rescanned from the start every pass.
         seen = set()
+        emitted = 0
+        try:
+            cap = max(1, int(snapshot.get("max_results") or 500))
+        except (TypeError, ValueError):
+            cap = 500
+        result_index = 0
+        file_index = 0
         try:
             while stop_event is None or not stop_event.is_set():
                 batch = []
-                for result in request.results:
-                    for file_data in result.shared_items:
-                        if _file_extension(file_data) not in extensions:
-                            continue
-                        item = _result_item(result, file_data)
-                        key = (
-                            item["username"].casefold(),
-                            item["remote_path"].casefold(),
-                        )
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        batch.append(item)
+                while len(batch) < 250 and emitted + len(batch) < cap:
+                    if result_index >= len(request.results):
+                        break
+                    result = request.results[result_index]
+                    if file_index >= len(result.shared_items):
+                        result_index += 1
+                        file_index = 0
+                        continue
+                    file_data = result.shared_items[file_index]
+                    file_index += 1
+                    if _file_extension(file_data) not in extensions:
+                        continue
+                    item = _result_item(result, file_data)
+                    key = (
+                        item["username"].casefold(),
+                        item["remote_path"].casefold(),
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    batch.append(item)
                 if batch:
                     batch.sort(key=sort_key)
                     on_batch(batch)
+                    emitted += len(batch)
+                if emitted >= cap:
+                    break
                 await asyncio.sleep(0.25)
             return []
         finally:
