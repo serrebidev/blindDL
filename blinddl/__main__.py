@@ -12,7 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .runtime import prepare_runtime_path
+from .runtime import (
+    prepare_certificates, prepare_runtime_path, restore_library_path,
+)
 
 
 def _instance_name():
@@ -77,6 +79,7 @@ def _self_test(output_path: str) -> int:
     check("lxml", lambda: ".".join(map(
         str, __import__("lxml.etree", fromlist=["LXML_VERSION"]).LXML_VERSION)))
     check("requests", lambda: __import__("requests").__version__)
+    check("certifi", lambda: Path(__import__("certifi").where()).stat().st_size)
 
     def soulseek_runtime():
         from .soulseek_backend import runtime_probe
@@ -201,7 +204,9 @@ def _self_test(output_path: str) -> int:
 
 
 def main() -> int | None:
+    restore_library_path()
     prepare_runtime_path()
+    prepare_certificates()
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
         return _self_test(sys.argv[2])
     if len(sys.argv) == 3 and sys.argv[1] == "--app-bound-export":

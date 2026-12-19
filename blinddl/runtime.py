@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 from pathlib import Path
@@ -88,6 +89,65 @@ def prepare_runtime_path() -> None:
     if available:
         _ON_PATH.update(available)
         os.environ["PATH"] = os.pathsep.join(available + [os.environ.get("PATH", "")])
+
+
+def restore_library_path() -> None:
+    """Keep the bundled libraries away from the system programs blindDL runs.
+
+    The frozen Linux launcher puts its own folder on LD_LIBRARY_PATH, and
+    every child inherits it. Fedora's curl then loads Debian's libraries and
+    dies, which stops install.sh halfway through an update. This process is
+    unaffected: the loader read the variable when it started.
+    """
+    if not (getattr(sys, "frozen", False) and sys.platform.startswith("linux")):
+        return
+    original = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+    if original:
+        os.environ["LD_LIBRARY_PATH"] = original
+    else:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+
+
+# Where the Linux distributions and macOS keep their trusted roots, as one file.
+_CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",  # Debian, Arch, Gentoo
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  # Fedora, RHEL
+    "/etc/ssl/ca-bundle.pem",  # openSUSE
+    "/etc/ssl/cert.pem",  # macOS, Alpine
+)
+
+
+def _has_certificates(paths: ssl.DefaultVerifyPaths) -> bool:
+    if paths.cafile:
+        return True
+    try:
+        return bool(paths.capath and os.listdir(paths.capath))
+    except OSError:
+        return False
+
+
+def prepare_certificates() -> None:
+    """Make sure HTTPS has trusted roots to verify against.
+
+    A frozen build carries the build machine's OpenSSL, which looks for
+    certificates where that machine kept them: /usr/lib/ssl on Debian, a
+    python.org folder on macOS. Neither exists on Fedora or on most Macs, so
+    every urllib request failed there with CERTIFICATE_VERIFY_FAILED, the
+    update check included. Working defaults, and a working SSL_CERT_FILE or
+    SSL_CERT_DIR, are left alone. Windows uses its own certificate store.
+    """
+    if sys.platform == "win32" or _has_certificates(ssl.get_default_verify_paths()):
+        return
+    bundle = next((path for path in _CA_BUNDLES if os.path.isfile(path)), None)
+    if bundle is None:
+        try:
+            import certifi
+        except ImportError:
+            return
+        bundle = certifi.where()
+    # An environment variable rather than an SSL context, because it also
+    # reaches the libraries that make their own contexts.
+    os.environ["SSL_CERT_FILE"] = bundle
 
 
 def _open(path: str) -> None:

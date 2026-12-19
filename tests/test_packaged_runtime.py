@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -18,9 +19,10 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import certifi
 import pytest
 
-from blinddl import __version__, torrent_engine, updater
+from blinddl import __version__, runtime, torrent_engine, updater
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +68,58 @@ def test_repeated_tool_checks_do_not_lengthen_path(monkeypatch, tmp_path):
         runtime.prepare_runtime_path()
 
     assert os.environ["PATH"] == after_first
+
+
+def _without_openssl_certificates(monkeypatch, tmp_path):
+    """A frozen OpenSSL whose certificate folder is not on this computer."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "missing"))
+
+
+def test_missing_openssl_certificates_fall_back_to_the_systems(monkeypatch, tmp_path):
+    _without_openssl_certificates(monkeypatch, tmp_path)
+    bundle = tmp_path / "system.pem"
+    shutil.copy(certifi.where(), bundle)
+    monkeypatch.setattr(runtime, "_CA_BUNDLES", ("/nonexistent.pem", str(bundle)))
+
+    runtime.prepare_certificates()
+
+    assert os.environ["SSL_CERT_FILE"] == str(bundle)
+    assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
+
+
+def test_missing_system_certificates_fall_back_to_certifi(monkeypatch, tmp_path):
+    _without_openssl_certificates(monkeypatch, tmp_path)
+    (tmp_path / "missing").mkdir()  # an empty folder holds no roots either
+    monkeypatch.setattr(runtime, "_CA_BUNDLES", ())
+
+    runtime.prepare_certificates()
+
+    assert os.environ["SSL_CERT_FILE"] == certifi.where()
+
+
+def test_working_certificates_are_left_alone(monkeypatch, tmp_path):
+    _without_openssl_certificates(monkeypatch, tmp_path)
+    chosen = tmp_path / "corporate.pem"
+    chosen.write_text("", encoding="utf-8")
+    monkeypatch.setenv("SSL_CERT_FILE", str(chosen))
+
+    runtime.prepare_certificates()
+
+    assert os.environ["SSL_CERT_FILE"] == str(chosen)
+
+
+@pytest.mark.parametrize("original", [None, "/home/me/lib"])
+def test_system_programs_do_not_inherit_the_bundled_libraries(monkeypatch, original):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/blinddl/_internal")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", original or "")
+
+    runtime.restore_library_path()
+
+    assert os.environ.get("LD_LIBRARY_PATH") == original
 
 
 def test_a_tool_that_will_not_install_is_not_retried_every_search():
