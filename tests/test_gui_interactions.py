@@ -1874,6 +1874,28 @@ class GuiInteractionTests(unittest.TestCase):
         holder.queue.add_torrent.assert_not_called()
         self.assertIn("Could not open", holder.announce.call_args[0][0])
 
+    def test_a_store_copy_leaves_updates_and_file_types_to_windows(self):
+        from blinddl import associations
+
+        holder = SimpleNamespace(
+            _closing=False, config={"auto_update": True},
+            announce=mock.Mock())
+        self.assertEqual(updater.store_app_id(), "")
+        with mock.patch.object(updater, "store_app_id",
+                               return_value="BlindDL_x!App"), \
+                mock.patch.object(associations, "store_app_id",
+                                  return_value="BlindDL_x!App"), \
+                mock.patch.object(os, "startfile", create=True) as start, \
+                mock.patch("blinddl.gui.mainframe.UpdateDialog") as dialog:
+            MainFrame._maybe_auto_update(holder, force=True)
+            start.assert_not_called()
+            MainFrame.on_check_updates(holder, None)
+            start.assert_called_once_with(updater.STORE_UPDATES_URL)
+            dialog.assert_not_called()
+            self.assertFalse(associations.register())
+            start.assert_called_with(
+                "ms-settings:defaultapps?registeredAUMID=BlindDL_x!App")
+
     def test_the_file_type_question_is_asked_once(self):
         holder = SimpleNamespace(
             _closing=False,

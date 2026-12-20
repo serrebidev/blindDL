@@ -25,6 +25,8 @@ import shutil
 import subprocess
 import sys
 
+from .updater import store_app_id
+
 # The names Windows files blindDL's handlers under. They are ours, so they
 # are prefixed; a bare "torrent" would collide with whatever else is
 # installed.
@@ -228,9 +230,14 @@ def register():
     False means the entries were written but the system did not confirm
     blindDL as the default -- on Windows because the user has already
     chosen something else and only they can change it, on Linux because
-    xdg-mime is not installed.
+    xdg-mime is not installed. A Microsoft Store copy is listed by its
+    package, so this opens the Windows page where the user chooses it.
     """
     try:
+        app_id = store_app_id()
+        if app_id:
+            os.startfile(f"ms-settings:defaultapps?registeredAUMID={app_id}")  # nosec B606
+            return False
         if sys.platform == "win32":
             _register_windows()
             return _registered_windows()

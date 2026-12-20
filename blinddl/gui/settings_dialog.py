@@ -393,6 +393,7 @@ class SettingsDialog(wx.Dialog):
         )
         self.update_check = wx.CheckBox(page, label=update_label)
         self.update_check.SetValue(bool(config["auto_update"]))
+        self.update_check.Enable(not associations.store_app_id())
         self.update_check.SetHelpText(
             "Checks at startup and every "
             f"{int(config['update_check_hours'])} hours after that. Released "
@@ -620,6 +621,9 @@ class SettingsDialog(wx.Dialog):
         if not associations.supported():
             return ("Setting the program that opens a file type is not "
                     "something blindDL can do on this system.")
+        if associations.store_app_id():
+            return ("Windows Settings, Apps, Default apps, sets the program "
+                    "that opens torrent files and magnet links.")
         if associations.is_registered():
             return "blindDL opens torrent files and magnet links."
         return "Torrent files and magnet links open in another program."
