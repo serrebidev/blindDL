@@ -76,7 +76,7 @@ class TrayIcon(wx.adv.TaskBarIcon):
         self.Bind(wx.EVT_MENU, self._exit, id=self.ID_EXIT)
 
     def _start_sni(self):
-        image = app_icon(32).ConvertToImage()
+        image = wx.Bitmap(app_icon(32)).ConvertToImage()
         pixmap = argb_pixmap(
             image.GetWidth(),
             image.GetHeight(),
