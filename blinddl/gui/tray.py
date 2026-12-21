@@ -18,8 +18,9 @@ from .. import APP_NAME
 from .sni_tray import SniTray, argb_pixmap
 
 
-def app_icon(size=32):
-    """Return a high-contrast native icon that never depends on an asset."""
+def app_bitmap(size=32):
+    """The app icon as a bitmap; the SNI pixmap needs its pixels directly
+    (the Linux wx build has neither Icon.ConvertToImage nor Bitmap(Icon))."""
     size = max(16, int(size))
     bitmap = wx.Bitmap(size, size, 32)
     dc = wx.MemoryDC(bitmap)
@@ -36,8 +37,13 @@ def app_icon(size=32):
     width, height = dc.GetTextExtent("B")
     dc.DrawText("B", (size - width) // 2, (size - height) // 2)
     dc.SelectObject(wx.NullBitmap)
+    return bitmap
+
+
+def app_icon(size=32):
+    """Return a high-contrast native icon that never depends on an asset."""
     icon = wx.Icon()
-    icon.CopyFromBitmap(bitmap)
+    icon.CopyFromBitmap(app_bitmap(size))
     return icon
 
 
@@ -76,7 +82,7 @@ class TrayIcon(wx.adv.TaskBarIcon):
         self.Bind(wx.EVT_MENU, self._exit, id=self.ID_EXIT)
 
     def _start_sni(self):
-        image = wx.Bitmap(app_icon(32)).ConvertToImage()
+        image = app_bitmap(32).ConvertToImage()
         pixmap = argb_pixmap(
             image.GetWidth(),
             image.GetHeight(),
