@@ -208,6 +208,16 @@ hiddenimports.append("libtorrent")
 if importlib.util.find_spec("vlc") is not None:
     hiddenimports.append("vlc")
 
+# The Linux tray icon (blinddl/gui/sni_tray.py) imports dbus-next inside
+# its worker thread to register a StatusNotifierItem; name it explicitly
+# so the frozen Linux build carries it.
+if sys.platform.startswith("linux"):
+    hiddenimports += [
+        "dbus_next",
+        "dbus_next.aio",
+        "dbus_next.service",
+    ]
+
 # Chromium app-bound cookie decryption (blinddl/app_bound.py) reaches into
 # win32crypt/win32security for DPAPI and win32com.shell for the elevated
 # helper launcher. Most of those imports are lazy, so collect them explicitly

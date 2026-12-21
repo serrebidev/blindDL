@@ -1,4 +1,6 @@
 wxPython>=4.3.1; platform_system != "Linux"
+# Linux tray icon = StatusNotifierItem over D-Bus (blinddl/gui/sni_tray.py).
+dbus-next>=0.2.3; platform_system == "Linux"
 # Speaks status-bar messages through the running screen reader, and puts
 # them on a Braille display. Optional at runtime: blindDL falls back to
 # NVDA's and JAWS' own APIs when it is absent.

@@ -9,10 +9,13 @@ tray icon is the way back to them, along with the configurable global
 hotkey (Ctrl+Alt+B unless changed in Settings, Interface).
 """
 
+import sys
+
 import wx
 import wx.adv
 
 from .. import APP_NAME
+from .sni_tray import SniTray, argb_pixmap
 
 
 def app_icon(size=32):
@@ -56,14 +59,47 @@ class TrayIcon(wx.adv.TaskBarIcon):
         # The configured global hotkey, as the user wrote it, or "" when it
         # is switched off. Named so a screen reader reads the whole hint.
         self.hotkey_label = hotkey_label
-        self.installed = bool(
-            self.SetIcon(app_icon(), f"{APP_NAME} — click to restore")
-            and self.IsIconInstalled()
-        )
+        self._sni = self._start_sni() if sys.platform.startswith("linux") else None
+        if self._sni is not None:
+            # Linux: the StatusNotifierItem is the tray icon. The wx icon
+            # stays uninstalled so the window does not appear twice, once
+            # as a nameless XEmbed plug a screen reader cannot activate.
+            self.installed = True
+        else:
+            self.installed = bool(
+                self.SetIcon(app_icon(), f"{APP_NAME} — click to restore")
+                and self.IsIconInstalled()
+            )
         self.Bind(wx.adv.EVT_TASKBAR_LEFT_UP, self._restore)
         self.Bind(wx.adv.EVT_TASKBAR_LEFT_DCLICK, self._restore)
         self.Bind(wx.EVT_MENU, self._restore, id=self.ID_RESTORE)
         self.Bind(wx.EVT_MENU, self._exit, id=self.ID_EXIT)
+
+    def _start_sni(self):
+        image = app_icon(32).ConvertToImage()
+        pixmap = argb_pixmap(
+            image.GetWidth(),
+            image.GetHeight(),
+            image.GetData(),
+            image.GetAlpha() if image.HasAlpha() else None,
+        )
+        sni = SniTray(
+            app_id="blinddl",
+            title=APP_NAME,
+            tooltip=f"{APP_NAME} — click to restore",
+            icon_pixmaps=[pixmap],
+            menu_provider=lambda: [
+                {"key": "open", "label": f"Open {APP_NAME}"},
+                {"type": "separator"},
+                {"key": "exit", "label": "Exit"},
+            ],
+            on_activate=self._restore,
+            on_select=lambda key: (
+                self._restore() if key == "open" else self._exit()
+            ),
+            post=wx.CallAfter,
+        )
+        return sni if sni.start() else None
 
     def CreatePopupMenu(self):
         menu = wx.Menu()
@@ -79,6 +115,8 @@ class TrayIcon(wx.adv.TaskBarIcon):
         self._on_exit()
 
     def is_available(self):
+        if self._sni is not None:
+            return self._sni.is_available()
         return self.installed and self.IsIconInstalled()
 
     def notify_hidden(self):
@@ -104,6 +142,10 @@ class TrayIcon(wx.adv.TaskBarIcon):
 
     def dispose(self):
         """Take the icon out of the tray and drop the native object."""
-        self.RemoveIcon()
+        if self._sni is not None:
+            self._sni.dispose()
+            self._sni = None
+        else:
+            self.RemoveIcon()
         self.installed = False
         self.Destroy()
