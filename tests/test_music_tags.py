@@ -57,6 +57,10 @@ class _SongInfo:
         self.work_dir = ""
         self._save_path = None
 
+    @property
+    def save_path(self):
+        return os.path.join(self.work_dir, self.song_name + ".flac")
+
 
 QOBUZ_ITEM = {
     "id": 12345,
