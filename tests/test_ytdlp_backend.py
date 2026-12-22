@@ -207,10 +207,32 @@ class YtDlpBackendTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     ytdlp_backend._cookie_attempts("auto", path),
-                    [{"cookiefile": path}, {"auto": True}, {}],
+                    [{"cookiefile": path}, {}],
                 )
         finally:
             Path(path).unlink()
+
+    def test_exported_cookie_file_loads_without_browser_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "cookies.txt")
+            for browser in (
+                "auto", "chrome", "chromium", "edge", "firefox", "brave", "opera", "vivaldi",
+            ):
+                with self.subTest(browser=browser), mock.patch.object(
+                    ytdlp_backend, "_automatic_cookie_file"
+                ) as auto:
+                    path.write_text(
+                        "# Netscape HTTP Cookie File\n"
+                        "#HttpOnly_.example.invalid\tTRUE\t/\tTRUE\t0\tdemo\tsynthetic\n",
+                        encoding="utf-8",
+                    )
+                    opts = ytdlp_backend._cookie_attempts(browser, path)[0]
+                    with yt_dlp.YoutubeDL(opts, auto_init=False) as client:
+                        self.assertEqual(
+                            client.cookiejar.get_cookie_header("https://example.invalid/"),
+                            "demo=synthetic",
+                        )
+                    auto.assert_not_called()
 
     def test_auto_browser_cookies_opt_in_uses_the_exported_file(self):
         with (

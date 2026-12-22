@@ -1394,8 +1394,9 @@ class SettingsDialog(wx.Dialog):
             "Cookies file",
         )
         self.cookies_file_picker.SetHelpText(
-            "A Netscape cookies.txt used for YouTube and other sites that "
-            "need a sign-in. Copy from browser exports one."
+            "Select a Netscape cookies.txt exported from any browser. "
+            "An existing file takes priority over browser settings, including "
+            "Auto. Keep this file private."
         )
         self.cookies_copy_btn = wx.Button(page, label="Copy from &browser")
         self.cookies_copy_btn.SetName("Copy cookies from browser")

@@ -127,7 +127,7 @@ def _cookie_attempts(cookies_from_browser, cookies_file):
         attempts.append({"cookiefile": str(cookies_file)})
     elif cookies_from_browser and cookies_from_browser != AUTO_COOKIES:
         attempts.append({"cookiesfrombrowser": (str(cookies_from_browser),)})
-    if cookies_from_browser == AUTO_COOKIES:
+    elif cookies_from_browser == AUTO_COOKIES:
         auto = _automatic_cookie_file()
         if auto:
             attempts.append(auto)
