@@ -89,7 +89,9 @@ def _windows_keeper():
     ended. When this thread stops, Windows clears the state by itself.
     """
     try:
-        while _held:
+        # Released and held again while this one slept, the hold belongs to a
+        # newer thread and this one is done.
+        while _held and _keeper is threading.current_thread():
             _set_windows_state(True)
             time.sleep(RENEW_SECONDS)
     finally:

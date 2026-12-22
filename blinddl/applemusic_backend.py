@@ -134,6 +134,9 @@ def parse_apple_url(url):
     else:
         # music.apple.com/{cc}/{type}/{slug}/{id} or /{cc}/{type}/{id}
         parts = [p for p in path.strip("/").split("/") if p]
+        if parts and parts[0].lower() in _MEDIA_TYPE_MAP:
+            # Apple also links without a country and picks one by location.
+            parts.insert(0, "us")
         if len(parts) >= 2:
             storefront = parts[0]
             media_type = parts[1]
@@ -737,6 +740,7 @@ def _run_ffmpeg(command, what):
         completed = subprocess.run(
             command, capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=1800,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError:
         raise RuntimeError(

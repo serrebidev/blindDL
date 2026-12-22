@@ -256,6 +256,8 @@ class MediaPlayerPanel(wx.Panel):
         # playback was stopped or replaced. That distinction is the whole
         # point: a list should carry on by itself, and stop when stopped.
         self.finished_request: Callable[[], None] | None = None
+        # The same, for a track the player could not decode.
+        self.failed_request: Callable[[], None] | None = None
         self._title = ""
         self._location = ""
         self._loaded = False
@@ -586,6 +588,8 @@ class MediaPlayerPanel(wx.Panel):
         self.now_playing.SetLabel(f"Could not play: {self._title}")
         self._report_status("")
         self.frame.announce("The player could not decode or open this media.")
+        if self.failed_request is not None:
+            self.failed_request()
 
     def on_play_pause(self, event):
         if not self._loaded:
@@ -619,6 +623,8 @@ class MediaPlayerPanel(wx.Panel):
     def stop(self, silent=False):
         self.timer.Stop()
         self._clear_sleep_fade()
+        # Playback is ending, so a description's pause is not to be undone.
+        self._description_paused = False
         self._end_description()
         if not silent:
             # An explicit Stop is also the user saying they do not want to
@@ -800,6 +806,11 @@ class MediaPlayerPanel(wx.Panel):
 
     def _play(self):
         if self._vlc_player is not None:
+            if (vlc is not None
+                    and self._vlc_player.get_state() == vlc.State.Ended):
+                # libVLC accepts play() on media that reached its end and
+                # then plays nothing, until it has been stopped.
+                self._vlc_player.stop()
             self._vlc_player.set_pause(0)
             return self._vlc_player.play() != -1
         return self.media.Play()

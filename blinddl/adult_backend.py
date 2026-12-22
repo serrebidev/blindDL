@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
 from html.parser import HTMLParser
-from urllib.parse import quote, unquote, urlencode, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
 
@@ -688,7 +688,7 @@ class _ThisVidPlaylistParser(HTMLParser):
             return
         if self._pending_item is not None:
             classes = set((values.get("class") or "").casefold().split())
-            if "private" in classes or values.get("alt", "").casefold() == "private":
+            if "private" in classes or (values.get("alt") or "").casefold() == "private":
                 self._pending_private = True
         if folded != "a":
             return

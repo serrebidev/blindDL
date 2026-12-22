@@ -73,7 +73,7 @@ _COMMON_WORDS = frozenset(
 
 _TITLE_WORD = re.compile(r"[a-z0-9']+")
 _TIMESTAMP_LINE = re.compile(r"^\s*(\d+):(\d{2})\s*[|\-–—:]\s*(.+?)\s*$")
-_SHOWINFO_TIME = re.compile(r"pts_time:([0-9.]+)")
+_SHOT_TIME = re.compile(r"pts_time:([0-9.]+)")
 
 
 def _clock(seconds):
@@ -276,11 +276,13 @@ def shot_times(media_path, run=None, limit=MAX_SHOTS):
     runner = run or _run
     output = runner([
         "ffmpeg", "-hide_banner", "-nostats", "-i", str(media_path),
-        "-vf", f"select='gt(scene,{SCENE_THRESHOLD})',showinfo",
+        # Printed to stdout, which is what is read back; showinfo would write
+        # the same times to stderr.
+        "-vf", f"select='gt(scene,{SCENE_THRESHOLD})',metadata=print:file=-",
         "-f", "null", "-",
     ])
     times = [0.0]
-    for match in _SHOWINFO_TIME.finditer(output or ""):
+    for match in _SHOT_TIME.finditer(output or ""):
         at = float(match.group(1))
         # Half a second apart is the same cut seen twice, not two shots.
         if at - times[-1] >= 0.5 and len(times) < limit:
@@ -382,7 +384,8 @@ def _run(command):
         result = subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True,
             text=True, encoding="utf-8", errors="replace",
-            timeout=RUN_TIMEOUT_S)
+            timeout=RUN_TIMEOUT_S,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError as exc:
         raise RuntimeError(f"Could not run {command[0]}: {exc}") from exc
     except subprocess.TimeoutExpired as exc:

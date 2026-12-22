@@ -17,7 +17,7 @@ import wx
 
 from .. import soulseek_backend, torrent_engine
 from ..runtime import open_folder
-from .listctrl import ListCtrl
+from .listctrl import ListCtrl, restore_rows
 
 
 def _size(value):
@@ -137,10 +137,11 @@ class UploadsPanel(wx.Panel):
         if signature == self._signature:
             return
         self._signature = signature
-        self._rows = active_rows
-        self._finished_rows = finished_rows
-        self._fill(self.list, active_rows)
-        self._fill(self.finished_list, finished_rows)
+        before, self._rows = self._rows, active_rows
+        finished_before, self._finished_rows = (
+            self._finished_rows, finished_rows)
+        self._fill(self.list, active_rows, before)
+        self._fill(self.finished_list, finished_rows, finished_before)
 
     def _auto_clear(self):
         try:
@@ -148,36 +149,56 @@ class UploadsPanel(wx.Panel):
         except (KeyError, TypeError):
             return False
 
-    def _fill(self, control, uploads):
+    @staticmethod
+    def _cells(upload):
+        percent = upload.get("percent")
+        speed = float(upload.get("speed") or 0)
+        ratio = upload.get("ratio")
+        return (
+            upload.get("title", ""),
+            upload.get("service", ""),
+            upload.get("peer", ""),
+            upload.get("status", ""),
+            f"{float(percent):.0f}%" if percent is not None else "",
+            f"{_size(speed)}/s" if speed else "",
+            f"{float(ratio):.2f}" if ratio is not None else "",
+        )
+
+    def _fill(self, control, uploads, before):
+        """Show *uploads* where *before* was, without moving the reader.
+
+        This runs every two seconds while anything uploads, so a list whose
+        rows are the same ones is rewritten in place, changed cells only.
+        """
+        keys = [(row.get("service"), row.get("key")) for row in uploads]
+        old_keys = [(row.get("service"), row.get("key")) for row in before]
+        rebuild = keys != old_keys or control.GetItemCount() != len(uploads)
         control.Freeze()
         try:
-            control.DeleteAllItems()
-            for upload in uploads:
-                row = control.InsertItem(
-                    control.GetItemCount(), upload.get("title", "")
-                )
-                control.SetItem(row, 1, upload.get("service", ""))
-                control.SetItem(row, 2, upload.get("peer", ""))
-                control.SetItem(row, 3, upload.get("status", ""))
-                percent = upload.get("percent")
-                control.SetItem(
-                    row,
-                    4,
-                    f"{float(percent):.0f}%" if percent is not None else "",
-                )
-                speed = float(upload.get("speed") or 0)
-                control.SetItem(row, 5, f"{_size(speed)}/s" if speed else "")
-                ratio = upload.get("ratio")
-                control.SetItem(
-                    row, 6, f"{float(ratio):.2f}" if ratio is not None else ""
-                )
+            if rebuild:
+                focused = control.GetFocusedItem()
+                focused = (old_keys[focused]
+                           if 0 <= focused < len(old_keys) else None)
+                selected = {(row.get("service"), row.get("key"))
+                            for row in self._selected(control, before)}
+                control.DeleteAllItems()
+            for row, upload in enumerate(uploads):
+                cells = self._cells(upload)
+                if rebuild:
+                    control.InsertItem(row, cells[0])
+                for column, text in enumerate(cells):
+                    if control.GetItemText(row, column) != text:
+                        control.SetItem(row, column, text)
+            if rebuild:
+                restore_rows(control, keys, focused, selected)
         finally:
             control.Thaw()
 
-    def _selected(self, control=None):
+    def _selected(self, control=None, source=None):
         control = control if control is not None else self.list
-        source = (self._finished_rows if control is self.finished_list
-                  else self._rows)
+        if source is None:
+            source = (self._finished_rows if control is self.finished_list
+                      else self._rows)
         selected = []
         row = control.GetFirstSelected()
         while row != -1:

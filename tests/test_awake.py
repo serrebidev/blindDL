@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import sys
+import threading
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -71,6 +72,7 @@ class AwakeTests(unittest.TestCase):
                 mock.patch.object(awake.time, "sleep", awake.release), \
                 mock.patch.object(awake.threading, "Thread"):
             awake.hold()
+            awake._keeper = threading.current_thread()
             with self.assertRaises(_Stop):
                 awake._windows_keeper()
 

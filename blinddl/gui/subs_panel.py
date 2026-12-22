@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import wx
 
 from .. import search_order, subscriptions, ytdlp_backend
-from .listctrl import ListCtrl
+from .listctrl import ListCtrl, restore_rows
 
 
 SUBS_SORT_ADDED = "added"
@@ -283,6 +283,9 @@ class SubsPanel(wx.Panel):
             self.displayed_subs[row]["id"] for row in self._selected_rows()
             if row < len(self.displayed_subs)
         }
+        row = self.list.GetFocusedItem()
+        focused_id = (self.displayed_subs[row]["id"]
+                      if 0 <= row < len(self.displayed_subs) else None)
         mode_index = self.sort_choice.GetSelection()
         mode = (SUBS_SORTS[mode_index]
                 if 0 <= mode_index < len(SUBS_SORTS) else SUBS_SORT_ADDED)
@@ -301,8 +304,8 @@ class SubsPanel(wx.Panel):
             self.list.SetItem(row, 4, "Yes" if sub.get("enabled", True) else "No")
             self.list.SetItem(row, 5, sub.get("last_checked") or "Never")
             self.list.SetItem(row, 6, str(len(sub.get("seen_ids") or [])))
-            if sub["id"] in selected_ids:
-                self.list.Select(row)
+        restore_rows(self.list, [sub["id"] for sub in self.displayed_subs],
+                     focused_id, selected_ids)
 
     def _selected_subs(self):
         return [self.displayed_subs[row] for row in self._selected_rows()
@@ -511,13 +514,23 @@ class SubsPanel(wx.Panel):
         # than in rows: "queued 3 items" for a discography would be a lie.
         folder = "" if kind in (
             subscriptions.KIND_ARTIST, subscriptions.KIND_USER) else title
+        # Reading each release's tracks is network work, a discography's
+        # worth of it, so it stays off the window's own thread.
+        threading.Thread(target=self._queue_existing,
+                         args=(title, items, folder), daemon=True).start()
+
+    def _queue_existing(self, title, items, folder):
         added, errors = self.frame.subs.queue_all(items, folder=folder)
         noun = "item" if added == 1 else "items"
         message = f"Subscribed: {title}. Queued {added} {noun}."
         if errors:
             failed = "one" if len(errors) == 1 else str(len(errors))
             message += f" {failed} could not be read."
-        self.frame.announce(message)
+        wx.CallAfter(self._existing_queued, message)
+
+    def _existing_queued(self, message):
+        if not self.closing:
+            self.frame.announce(message)
 
     def on_remove(self, event):
         subs = self._selected_subs()

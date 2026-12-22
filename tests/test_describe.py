@@ -119,6 +119,8 @@ class ShotTests(unittest.TestCase):
                          [0.0, 4.5, 9.0])
         self.assertEqual(seen[0][0], "ffmpeg")
         self.assertIn("film.mp4", seen[0])
+        # run() reads stdout, and showinfo writes only to stderr.
+        self.assertIn("metadata=print:file=-", " ".join(seen[0]))
 
 
 class DescriptionFileTests(unittest.TestCase):
@@ -170,7 +172,7 @@ class MakeDescriptionTests(unittest.TestCase):
         said = []
 
         def runner(command):
-            if "showinfo" in " ".join(command):
+            if "metadata=print" in " ".join(command):
                 return "pts_time:0.000\npts_time:10.000\n"
             return ""
 
@@ -192,7 +194,7 @@ class MakeDescriptionTests(unittest.TestCase):
 
     def test_nothing_readable_back_is_an_error_rather_than_an_empty_file(self):
         def runner(command):
-            return "pts_time:0.000\n" if "showinfo" in " ".join(command) else ""
+            return "pts_time:0.000\n" if "metadata=print" in " ".join(command) else ""
 
         with self.assertRaises(RuntimeError):
             describe.make_description(

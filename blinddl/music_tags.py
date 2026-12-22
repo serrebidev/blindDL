@@ -652,6 +652,8 @@ def _write_id3(path, tags, cover, cover_mime):
         id3.add(APIC(encoding=3, mime=cover_mime, type=3, desc="Cover",
                      data=cover))
         written += 1
+    # v2.3 has no TDRC frame: unconverted, players see a file with no year.
+    id3.update_to_v23()
     id3.save(path, v2_version=3)
     return written
 

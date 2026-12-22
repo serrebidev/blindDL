@@ -277,14 +277,11 @@ def _pubdate(value):
     if not text:
         return 0
     try:
-        # parsedate_to_datetime drops the timezone, but an RSS pubDate is
-        # always GMT; interpret it as UTC so the epoch (and the "age" and
-        # recent-sort that derive from it) is not shifted by the local offset.
-        return (
-            parsedate_to_datetime(text)
-            .replace(tzinfo=timezone.utc)
-            .timestamp()
-        )
+        parsed = parsedate_to_datetime(text)
+        if parsed.tzinfo is None:
+            # A date that names no zone is GMT in RSS, not local time.
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
     except (TypeError, ValueError):
         return _timestamp(text)
 
@@ -505,6 +502,9 @@ def resolve_magnet(item, timeout=HTTP_TIMEOUT_S):
 def fetch_torrent_file(item, out_dir, timeout=HTTP_TIMEOUT_S):
     """Save one result's .torrent file and return the path.
 
+    Prowlarr and Jackett hide a public tracker's magnet behind the same kind
+    of link: it redirects to the magnet, and that is returned instead.
+
     Private trackers publish an authenticated .torrent rather than a magnet,
     and the URL only works for the account that was given it. Saving the file
     and opening that is what carries the tracker's passkey through to the
@@ -520,7 +520,14 @@ def fetch_torrent_file(item, out_dir, timeout=HTTP_TIMEOUT_S):
     if not url:
         raise RuntimeError("That result carries no torrent file to fetch.")
     os.makedirs(out_dir, exist_ok=True)
-    response = _http().get(url, timeout=timeout, allow_redirects=True)
+    try:
+        response = _http().get(url, timeout=timeout, allow_redirects=True)
+    except requests.exceptions.InvalidSchema as exc:
+        # requests has no way to open a magnet, and names it as it says so.
+        _before, scheme, rest = str(exc).partition("magnet:?")
+        if not scheme:
+            raise
+        return scheme + rest.rstrip("'\"")
     response.raise_for_status()
     body = response.content
     # Some trackers answer a spent or unauthorised link with an HTML page and
@@ -560,7 +567,10 @@ def hand_off(item, out_dir=None):
         return magnet
     if item.get("download_url") and out_dir:
         path = fetch_torrent_file(item, out_dir)
-        open_file(path)
+        if path.startswith("magnet:"):
+            open_magnet(path)
+        else:
+            open_file(path)
         return path
     if item.get("torrent_path") and os.path.isfile(item["torrent_path"]):
         open_file(item["torrent_path"])

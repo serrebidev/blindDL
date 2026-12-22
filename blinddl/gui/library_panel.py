@@ -187,6 +187,7 @@ def discover_library(roots):
 
     * ``roots`` -- ordered normalized paths of the shared folders;
     * ``names`` -- normalized path to display name for every folder;
+    * ``paths`` -- normalized path to the path as it is really spelled;
     * ``dirs`` -- normalized folder to its child folders (normalized paths);
     * ``files`` -- normalized folder to its direct file records.
 
@@ -197,6 +198,7 @@ def discover_library(roots):
     dirs = {}
     files = {}
     names = {}
+    paths = {}
     root_norms = []
     visited = set()
 
@@ -210,6 +212,7 @@ def discover_library(roots):
 
         for dirpath, dirnames, filenames in os.walk(base):
             norm_dir = _norm(dirpath)
+            paths.setdefault(norm_dir, dirpath)
             names.setdefault(norm_dir, os.path.basename(dirpath) or dirpath)
             if norm_dir in visited:
                 # Reached through an earlier, overlapping root; the subtree is
@@ -222,6 +225,7 @@ def discover_library(roots):
             for name in dirnames:
                 child_norm = _norm(os.path.join(dirpath, name))
                 names.setdefault(child_norm, name)
+                paths.setdefault(child_norm, os.path.join(dirpath, name))
                 children.append(child_norm)
             children.sort(key=lambda norm: names.get(norm, "").casefold())
             dirs[norm_dir] = children
@@ -252,6 +256,7 @@ def discover_library(roots):
     return {
         "roots": root_norms,
         "names": names,
+        "paths": paths,
         "dirs": dirs,
         "files": files,
     }
@@ -274,6 +279,7 @@ class LibraryPanel(wx.Panel):
         self.dirs = {}
         self.files = {}
         self.names = {}
+        self.paths = {}
         self._root_norms = set()
         self._tree_items = {}
         self._loaded = set()
@@ -372,8 +378,18 @@ class LibraryPanel(wx.Panel):
         ).start()
 
     def _discover(self, roots, folder, file_path):
-        result = discover_library(roots)
+        try:
+            result = discover_library(roots)
+        except Exception as exc:  # noqa: BLE001 - or no refresh runs again
+            wx.CallAfter(self._refresh_failed, str(exc))
+            return
         wx.CallAfter(self._refresh_finished, result, folder, file_path)
+
+    def _refresh_failed(self, error):
+        if self._alive:
+            self._refreshing = False
+            self.frame.announce(f"Could not read the library: {error}")
+            self._start_refresh()
 
     def _refresh_finished(self, result, folder, file_path):
         if not self._alive:
@@ -386,6 +402,7 @@ class LibraryPanel(wx.Panel):
         self._announce_refresh = False
         self.roots = result["roots"]
         self.names = result["names"]
+        self.paths = result["paths"]
         self.dirs = result["dirs"]
         self.files = result["files"]
         self._root_norms = set(self.roots)
@@ -500,7 +517,7 @@ class LibraryPanel(wx.Panel):
             "type": "folder",
             "name": self.names.get(norm, os.path.basename(os.path.normpath(norm)) or norm),
             "norm": norm,
-            "path": os.path.normpath(norm),
+            "path": self.paths.get(norm, os.path.normpath(norm)),
         }
 
     def _render(self):
@@ -709,6 +726,8 @@ class LibraryPanel(wx.Panel):
                 try:
                     if entry["type"] == "folder" and not os.path.islink(path):
                         shutil.rmtree(path)
+                    elif os.name == "nt" and os.path.isdir(path):
+                        os.rmdir(path)  # a link to a folder, not the folder
                     else:
                         os.remove(path)
                     deleted += 1

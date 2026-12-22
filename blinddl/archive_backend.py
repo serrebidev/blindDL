@@ -447,7 +447,8 @@ def first_stream(item):
 # -- download --------------------------------------------------------------
 
 
-def download(item, out_dir, progress_cb=None, cancel_event=None):
+def download(item, out_dir, progress_cb=None, cancel_event=None,
+             keep_partial_event=None):
     """Download one Archive file, or a whole item, into a folder of its own.
 
     A row from item_files carries direct_url and downloads as itself. A whole
@@ -499,12 +500,14 @@ def download(item, out_dir, progress_cb=None, cancel_event=None):
         written = _download_file(
             entry["direct_url"], path,
             already=downloaded_total, total=total_expected,
-            progress_cb=progress_cb, cancel_event=cancel_event)
+            progress_cb=progress_cb, cancel_event=cancel_event,
+            keep_partial_event=keep_partial_event)
         downloaded_total += written
     return last_path if single else folder
 
 
-def _download_file(url, path, already, total, progress_cb, cancel_event):
+def _download_file(url, path, already, total, progress_cb, cancel_event,
+                   keep_partial_event=None):
     """Fetch one file to *path*, resuming where an interrupted try stopped.
 
     The Archive drops long transfers: a connection that has been serving a
@@ -558,10 +561,12 @@ def _download_file(url, path, already, total, progress_cb, cancel_event):
             os.replace(partial, path)
             return resume_from + written
         except ArchiveDownloadCancelled:
-            try:
-                os.remove(partial)
-            except OSError:
-                pass
+            # A pause is a cancel that means to come back for the rest.
+            if keep_partial_event is None or not keep_partial_event.is_set():
+                try:
+                    os.remove(partial)
+                except OSError:
+                    pass
             raise
         except requests.exceptions.HTTPError as exc:
             last_error = exc

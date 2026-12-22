@@ -487,6 +487,23 @@ class TorrentEngine:
             self._torrents[key] = torrent
         return torrent
 
+    def _params_from_file(self, path):
+        lt = self._lt
+        atp = lt.add_torrent_params()
+        try:
+            ti = lt.torrent_info(path)
+            atp.ti = ti
+            # add_torrent_params keeps its info hashes separate from the
+            # torrent_info; the session fills them in only after
+            # add_torrent, but _key_for needs them before that to file
+            # the torrent (and its resume data) under its real hash.
+            atp.info_hashes = ti.info_hashes()
+        except RuntimeError as exc:
+            raise TorrentEngineError(
+                f"That tracker's torrent file could not be read: {exc}"
+            ) from exc
+        return atp
+
     def _params_for(self, item, save_path, config):
         lt = self._lt
         # Sources that publish the hash only on the book's own page (eBookelo,
@@ -501,19 +518,10 @@ class TorrentEngine:
             # it fetchable with no peers. Either way the file itself is the
             # thing that works, so it is fetched and handed over whole.
             path = torrent_backend.fetch_torrent_file(item, _resume_dir())
-            atp = lt.add_torrent_params()
-            try:
-                ti = lt.torrent_info(path)
-                atp.ti = ti
-                # add_torrent_params keeps its info hashes separate from the
-                # torrent_info; the session fills them in only after
-                # add_torrent, but _key_for needs them before that to file
-                # the torrent (and its resume data) under its real hash.
-                atp.info_hashes = ti.info_hashes()
-            except RuntimeError as exc:
-                raise TorrentEngineError(
-                    f"That tracker's torrent file could not be read: {exc}"
-                ) from exc
+            if path.startswith("magnet:"):
+                atp = lt.parse_magnet_uri(path)
+            else:
+                atp = self._params_from_file(path)
         else:
             raise TorrentEngineError(
                 "That result carries no magnet link or info hash.")

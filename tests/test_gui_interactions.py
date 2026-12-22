@@ -2157,25 +2157,84 @@ class GuiInteractionTests(unittest.TestCase):
         thread.return_value.start.assert_called_once_with()
 
     def test_a_deeper_run_leaves_the_reader_where_they_were(self):
-        panel = SearchPanel(self.host, self.frame)
-        panel._deeper_from = 5
+        panel = self._deepened([self._video(n) for n in range(5)])
 
-        with mock.patch.object(panel, "_add_site"), \
-                mock.patch.object(panel, "_flush_results"), \
-                mock.patch.object(panel, "_result_count", return_value=7):
-            panel._deeper_done(panel.token, [], ENGINE_YOUTUBE)
+        # Exactly what _search posts for a deeper run: the old rows again,
+        # and the new ones behind them.
+        panel._add_site(panel.token, ENGINE_YOUTUBE, "",
+                        [self._video(n) for n in range(7)])
+        panel._deeper_done(panel.token)
 
-        self.assertIn("2 more. 7 in the list.", self.frame.messages[-1])
+        self.assertEqual(self.frame.messages[-1],
+                         "2 more. 7 results in the list.")
         self.assertTrue(panel.more_btn.IsEnabled())
 
-    def test_a_deeper_run_with_nothing_new_says_so(self):
-        panel = SearchPanel(self.host, self.frame)
-        panel._deeper_from = 5
+    @staticmethod
+    def _video(number, **extra):
+        return {"title": f"Video {number}", "uploader": "Someone",
+                "url": f"https://youtu.be/{number}", **extra}
 
-        with mock.patch.object(panel, "_add_site"), \
-                mock.patch.object(panel, "_flush_results"), \
-                mock.patch.object(panel, "_result_count", return_value=5):
-            panel._deeper_done(panel.token, [], ENGINE_YOUTUBE)
+    def _deepened(self, rows):
+        """A finished YouTube search of *rows* with More results pressed."""
+        panel = SearchPanel(self.host, self.frame)
+        panel.result_engine = ENGINE_YOUTUBE
+        panel.token = object()
+        panel._search_args = {"query": "x"}
+        panel._search_done(panel.token, rows, ENGINE_YOUTUBE)
+        with mock.patch.object(search_panel_module.threading, "Thread"):
+            panel.on_more_results()
+        return panel
+
+    def test_more_results_still_works_after_stop(self):
+        panel = SearchPanel(self.host, self.frame)
+        panel.result_engine = ENGINE_YOUTUBE
+        panel._search_args = {"query": "x"}
+        panel.stop = threading.Event()
+        panel.on_stop_search()
+        with mock.patch.object(search_panel_module.threading, "Thread"):
+            panel.on_more_results()
+        self.assertFalse(panel.stop.is_set())
+        self.assertIsNotNone(panel.token)
+
+    def test_rows_that_only_share_a_title_are_all_kept(self):
+        key = SearchPanel._dedup_key
+        self.assertNotEqual(key(self._video(1)),
+                            key(self._video(1, uploader="Someone else")))
+        book = {"kind": "book", "title": "Dune", "artist": "Herbert"}
+        self.assertNotEqual(key({**book, "format": "epub"}),
+                            key({**book, "format": "pdf"}))
+        self.assertEqual(key({"title": "Song!", "artist": "Band"}),
+                         key({"title": "song", "artist": "band"}))
+
+    def test_a_friends_status_does_not_readdress_a_message(self):
+        panel = FriendsPanel(self.host, self.frame)
+        panel.username_text.SetValue("ann")
+        with mock.patch.object(self.frame, "set_soulseek_recipient",
+                               create=True) as address:
+            panel._show_friends([{"username": "bob"}, {"username": "ann"}])
+            self.assertTrue(panel.friends_list.IsSelected(1))
+            address.assert_not_called()
+
+    def test_uploads_keep_the_reader_on_their_row(self):
+        panel = UploadsPanel(self.host, self.frame)
+        rows = [{"service": "Soulseek", "key": name, "title": name,
+                 "active": True, "percent": 1} for name in "abc"]
+        with mock.patch("blinddl.torrent_engine.uploads", return_value=[]):
+            panel.refresh(rows)
+            panel.list.Focus(2)
+            panel.list.Select(2)
+            panel.refresh([{**row, "percent": 50} for row in rows])
+            self.assertEqual(panel.list.GetItemText(2, 4), "50%")
+            self.assertEqual(panel.list.GetFocusedItem(), 2)
+            panel.refresh(rows[1:])
+        self.assertEqual(panel.list.GetFocusedItem(), 1)
+        self.assertEqual(panel._selected()[0]["key"], "c")
+
+    def test_a_deeper_run_with_nothing_new_says_so(self):
+        rows = [self._video(n) for n in range(5)]
+        panel = self._deepened(rows)
+        panel._add_site(panel.token, ENGINE_YOUTUBE, "", rows)
+        panel._deeper_done(panel.token)
 
         self.assertIn("Nothing further came back", self.frame.messages[-1])
 
@@ -2794,10 +2853,12 @@ class GuiInteractionTests(unittest.TestCase):
             frame=mock.Mock(),
             _enable_controls=mock.Mock(),
             _report_status=mock.Mock(),
+            failed_request=mock.Mock(),
         )
 
         media_player.MediaPlayerPanel._playback_error(panel, 1)
 
+        panel.failed_request.assert_called_once_with()
         panel._enable_controls.assert_called_once_with(True)
         panel.play_btn.SetLabel.assert_called_once_with("&Play")
         panel.now_playing.SetLabel.assert_called_once_with(
@@ -2834,7 +2895,7 @@ class GuiInteractionTests(unittest.TestCase):
             config={"auto_clear_finished": False},
         )
         frame.queue.counts.return_value = frame._last_counts
-        item = SimpleNamespace(status=STATUS_DONE, title="Finished", seeding=False)
+        item = SimpleNamespace(id="1", status=STATUS_DONE, title="Finished", seeding=False)
 
         frame.notebook.GetSelection.return_value = TAB_DOWNLOADS
         MainFrame._on_item_update(frame, item)
@@ -2862,7 +2923,7 @@ class GuiInteractionTests(unittest.TestCase):
             frame)
 
         MainFrame._on_item_update(
-            frame, SimpleNamespace(status=STATUS_DONE, title="Got it",
+            frame, SimpleNamespace(id="1", status=STATUS_DONE, title="Got it",
                                    seeding=False))
         frame.queue.remove_completed.assert_called_once_with()
 
@@ -2870,10 +2931,10 @@ class GuiInteractionTests(unittest.TestCase):
         # failure: its error is only readable while the row is there.
         frame.queue.remove_completed.reset_mock()
         MainFrame._on_item_update(
-            frame, SimpleNamespace(status=STATUS_DONE, title="Seeding",
+            frame, SimpleNamespace(id="1", status=STATUS_DONE, title="Seeding",
                                    seeding=True))
         MainFrame._on_item_update(
-            frame, SimpleNamespace(status=STATUS_ERROR, title="Broke",
+            frame, SimpleNamespace(id="1", status=STATUS_ERROR, title="Broke",
                                    seeding=False, error="404"))
         frame.queue.remove_completed.assert_not_called()
 
@@ -2904,7 +2965,7 @@ class GuiInteractionTests(unittest.TestCase):
                 IsRunning=lambda: True, Restart=mock.Mock())
             for number in range(12):
                 MainFrame._on_item_update(
-                    frame, SimpleNamespace(status=STATUS_DONE,
+                    frame, SimpleNamespace(id="1", status=STATUS_DONE,
                                            title=f"Track {number}",
                                            seeding=False))
 

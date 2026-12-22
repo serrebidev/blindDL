@@ -608,6 +608,9 @@ rem failed the update outright, which meant one file open in a sync client
 rem stopped a release from installing before a single thing had been tried.
 call :wait_for_unlock
 
+rem A list kept from an earlier update can name files this release ships.
+del /f /q "%LEFTOVERS%" >nul 2>nul
+
 set "BACKUP_DIR=%INSTALL_DIR%.blinddl-update-backup-%RANDOM%%RANDOM%"
 if exist "%BACKUP_DIR%\." rmdir /s /q "%BACKUP_DIR%" >nul 2>nul
 
@@ -759,10 +762,12 @@ exit /b %ERRORLEVEL%
 "%PS%" -NoProfile -InputFormat None -Command "$ErrorActionPreference='SilentlyContinue'; $install=[string]$env:INSTALL_DIR; $left=@(Get-ChildItem -LiteralPath $install -File -Recurse -Force | Select-Object -First 5); if ($left.Count -gt 0) { Write-Host 'Files left in the blindDL folder:'; $left | ForEach-Object { Write-Host $_.FullName }; exit 1 }; exit 0"
 exit /b %ERRORLEVEL%
 
-rem Writes down every file the moves could not shift, so that whoever gets
-rem the chance next can finish the job.
+rem Writes down the old release's files the moves could not shift, so that
+rem whoever gets the chance next can finish the job. Everything on the list is
+rem deleted later, so it holds only files of _internal the new release does
+rem not ship: never a file of the user's own, never one about to be replaced.
 :note_leftovers
-"%PS%" -NoProfile -InputFormat None -Command "$ErrorActionPreference='SilentlyContinue'; $install=[string]$env:INSTALL_DIR; $left=@(Get-ChildItem -LiteralPath $install -File -Recurse -Force | ForEach-Object { $_.FullName }); if ($left.Count -eq 0) { exit 0 }; Write-Host 'Left where they are for now:'; $left | ForEach-Object { Write-Host $_ }; $note=[string]$env:LEFTOVERS; $folder=Split-Path -Parent $note; if ($folder -and -not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }; Set-Content -LiteralPath $note -Value $left -Encoding UTF8; exit 0"
+"%PS%" -NoProfile -InputFormat None -Command "$ErrorActionPreference='SilentlyContinue'; $install=[string]$env:INSTALL_DIR; $left=@(Get-ChildItem -LiteralPath $install -File -Recurse -Force | ForEach-Object { $_.FullName }); if ($left.Count -eq 0) { exit 0 }; Write-Host 'Left where they are for now:'; $left | ForEach-Object { Write-Host $_ }; $source=[string]$env:SOURCE; $left=@($left | Where-Object { $rel=$_.Substring($install.TrimEnd('\').Length+1); $rel.StartsWith('_internal\',[StringComparison]::OrdinalIgnoreCase) -and -not (Test-Path -LiteralPath (Join-Path $source $rel)) }); if ($left.Count -eq 0) { exit 0 }; $note=[string]$env:LEFTOVERS; $folder=Split-Path -Parent $note; if ($folder -and -not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }; Set-Content -LiteralPath $note -Value $left -Encoding UTF8; exit 0"
 exit /b 0
 
 rem One more go at the noted files, now that the update itself is done and
@@ -777,7 +782,7 @@ exit /b 0
 
 rem Anything the folder held that the release does not ship is the user's own
 rem -- a tool dropped in beside blindDL, a file saved there -- and comes back.
-rem Only what sat at the top level: _internal belongs to the release, and
+rem Never what sat in _internal: that belongs to the release, and
 rem merging the old one into the new is how a blindDL that was replaced still
 rem starts as the version it was.
 rem The user's own files live only in the backup now, and the backup is
@@ -787,20 +792,14 @@ rem the backup on disk instead of deleting the only copy.
 :restore_extras
 set "EXTRAS_FAILED="
 if not exist "%BACKUP_DIR%\." exit /b 0
-for /f "delims=" %%I in ('dir /b /a "%BACKUP_DIR%" 2^>nul') do (
-    if not exist "%INSTALL_DIR%\%%I" (
-        if exist "%BACKUP_DIR%\%%I\" (
-            robocopy "%BACKUP_DIR%\%%I" "%INSTALL_DIR%\%%I" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
-        ) else (
-            robocopy "%BACKUP_DIR%" "%INSTALL_DIR%" "%%I" /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
-        )
-        if errorlevel 8 (
-            set "EXTRAS_FAILED=1"
-            echo [blindDL update] Could not copy back %%I; it is still in "%BACKUP_DIR%"
-        ) else (
-            echo [blindDL update] Kept %%I from the old folder
-        )
-    )
+rem One robocopy, not a loop over "dir": for /f reads a command through a
+rem second cmd, which refuses to start when the environment is long ("The
+rem input line is too long"), and a loop over nothing looks like success.
+rem /XC /XN /XO leave alone every file the new release already put there.
+robocopy "%BACKUP_DIR%" "%INSTALL_DIR%" /E /XC /XN /XO /XD "%BACKUP_DIR%\_internal" /R:5 /W:1 /NDL /NJH /NJS /NP
+if errorlevel 8 (
+    set "EXTRAS_FAILED=1"
+    echo [blindDL update] Not every file of your own could be copied back
 )
 exit /b 0
 
@@ -824,7 +823,7 @@ if "%STAGE_ROOT%"=="" exit /b 0
 if /I "%STAGE_ROOT%"=="%INSTALL_DIR%" exit /b 0
 if /I "%STAGE_ROOT%"=="%SystemRoot%" exit /b 0
 if /I "%STAGE_ROOT%"=="%SystemDrive%\" exit /b 0
-echo(%STAGE_ROOT%| "%SystemRoot%\System32\find.exe" /I "blindDL-update-stage-" >nul
+echo("%STAGE_ROOT%"| "%SystemRoot%\System32\find.exe" /I "blindDL-update-stage-" >nul
 if errorlevel 1 exit /b 0
 rmdir /s /q "%STAGE_ROOT%" >nul 2>nul
 if exist "%STAGE_ROOT%\." echo [blindDL update] The staging folder could not be removed: "%STAGE_ROOT%"
@@ -1158,6 +1157,17 @@ def _portable_update_needs_elevation(target):
                 shutil.rmtree(leftover, ignore_errors=True)
 
 
+def _windows_helper_parameters(helper, arguments):
+    """The command line that has cmd.exe run *helper* with *arguments*.
+
+    Every argument is quoted, not only those with a space in them: cmd reads
+    a bare "&" or "(" in a folder name as syntax. /s takes off the outer
+    pair of quotes and leaves the rest exactly as written.
+    """
+    quoted = " ".join(f'"{value}"' for value in (helper, *arguments))
+    return f'/d /s /c "{quoted}"'
+
+
 def _start_elevated_windows_helper(shell, arguments):
     """Start *shell* with UAC and fail without closing on cancellation."""
     import ctypes  # noqa: PLC0415 - Windows-only standard library
@@ -1165,7 +1175,7 @@ def _start_elevated_windows_helper(shell, arguments):
     shell_execute = ctypes.windll.shell32.ShellExecuteW
     shell_execute.restype = ctypes.c_void_p
     result = shell_execute(
-        None, "runas", shell, subprocess.list2cmdline(arguments),
+        None, "runas", shell, arguments,
         _helper_cwd(), 0,
     )
     code = int(result or 0)
@@ -1241,13 +1251,12 @@ def _launch_windows_helper(mode, install_dir, source, version, *,
         "detail": "",
         "log": str(log_path),
     })
-    command = [shell, "/d", "/c", str(helper), *arguments]
+    parameters = _windows_helper_parameters(helper, arguments)
     try:
         if elevated:
-            _start_elevated_windows_helper(
-                shell, ["/d", "/c", str(helper), *arguments])
+            _start_elevated_windows_helper(shell, parameters)
         else:
-            _start_windows_helper(command)
+            _start_windows_helper(f'"{shell}" {parameters}')
     except (OSError, UpdateError) as exc:
         _write_update_result({
             "status": "complete",

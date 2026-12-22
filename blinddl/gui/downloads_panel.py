@@ -304,7 +304,7 @@ class DownloadsPanel(wx.Panel):
             note = str(track.get("format_note") or track.get("format") or "")
             wx.CallAfter(
                 self.frame.announce,
-                f"This video carries its own audio description"
+                "This video carries its own audio description"
                 + (f" ({note})" if note else "")
                 + ". Playing it described means choosing that track when "
                 "downloading, with Choose an exact stream on the URL tab.",

@@ -500,7 +500,8 @@ def resolve_stream(url, audio_only=False, cookies_from_browser=None,
             try:
                 with yt_dlp.YoutubeDL(opts_dict) as ydl:
                     return ydl.extract_info(url, download=False)
-            except yt_dlp.utils.ExtractorError as exc:
+            except (yt_dlp.utils.DownloadError,
+                    yt_dlp.utils.ExtractorError) as exc:
                 if (attempt + 1 < len(attempts)
                         and "Requested format is not available" in str(exc)):
                     continue

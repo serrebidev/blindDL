@@ -137,6 +137,26 @@ def transcript(text, gap=PARAGRAPH_GAP_S):
     return "\n\n".join(paragraphs) + "\n"
 
 
+_LANGUAGE = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)*")
+
+
+def _captions(media_path, extensions):
+    """(language, path) of each caption file that is *media_path*'s own.
+
+    Only a language may stand between the media's name and the extension:
+    "Talk.Part 2.en.vtt" belongs to "Talk.Part 2", not to "Talk".
+    """
+    base = os.path.splitext(str(media_path))[0]
+    found = []
+    for extension in extensions:
+        # A title carries "[" and "]", which glob would read as a pattern.
+        for path in sorted(glob.glob(glob.escape(base) + ".*" + extension)):
+            language = path[len(base) + 1:-len(extension)]
+            if _LANGUAGE.fullmatch(language):
+                found.append((language, path))
+    return found
+
+
 def caption_files(media_path, extensions=CAPTION_EXTENSIONS):
     """English caption files written beside *media_path*, if any.
 
@@ -144,20 +164,9 @@ def caption_files(media_path, extensions=CAPTION_EXTENSIONS):
     ("Show [dQw4w9].en.vtt"), so the download and the captions of the same
     media find each other without anything being written down.
     """
-    base = os.path.splitext(str(media_path))[0]
-    stem = os.path.basename(base)
-    found = []
-    for extension in extensions:
-        # A title carries "[" and "]", which glob would read as a pattern.
-        for path in sorted(glob.glob(glob.escape(base) + ".*" + extension)):
-            parts = [
-                part for part in os.path.basename(path)[len(stem):].split(".")
-                if part
-            ]
-            # "en", and the spellings "en-US", "en-GB" and "en-orig" with it.
-            if len(parts) > 1 and parts[0].lower().split("-")[0] == "en":
-                found.append(path)
-    return found
+    # "en", and the spellings "en-US", "en-GB" and "en-orig" with it.
+    return [path for language, path in _captions(media_path, extensions)
+            if language.lower().split("-")[0] == "en"]
 
 
 def write_transcript(media_path):
@@ -191,11 +200,10 @@ def write_transcript(media_path):
     # Everything the one request left behind goes, including any second
     # language or a shape this reader cannot take: the words are in the
     # transcript now, and a stray caption file beside a download is nobody's.
-    base = glob.escape(os.path.splitext(str(media_path))[0])
-    for extension in CAPTION_EXTENSIONS + OTHER_CAPTION_EXTENSIONS:
-        for caption in glob.glob(base + ".*" + extension):
-            try:
-                os.remove(caption)
-            except OSError:
-                pass
+    for _language, caption in _captions(
+            media_path, CAPTION_EXTENSIONS + OTHER_CAPTION_EXTENSIONS):
+        try:
+            os.remove(caption)
+        except OSError:
+            pass
     return target

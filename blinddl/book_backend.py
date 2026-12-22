@@ -804,7 +804,7 @@ def search_zlibrary(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE,
             book["title"], book["author"],
             year=book["year"], format=book["format"],
             size_bytes=book["size_bytes"],
-            url=(f"https://{session.get('domain') or 'z-lib.gd'}"
+            url=(f"https://{(session or {}).get('domain') or 'z-lib.gd'}"
                  f"/book/{book['book_id']}/{book['hash']}.html"),
             book_id=book["book_id"], book_hash=book["hash"],
         ))
@@ -1076,6 +1076,9 @@ def download(item, out_dir, config=None, progress_cb=None, cancel_event=None):
             response.raise_for_status()
             content_length = int(
                 response.headers.get("Content-Length") or 0)
+            if response.headers.get("Content-Encoding"):
+                # The length of the compressed body, not of the file.
+                content_length = 0
             total = content_length or expected_size or 0
             downloaded = 0
             with open(partial, "wb") as handle:

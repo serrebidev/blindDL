@@ -105,6 +105,10 @@ class QueuePanel(wx.Panel):
         if self.closing:
             return
         focused = self.list.GetFocusedItem()
+        # A virtual list keeps selection by row number, so rows removed from
+        # under it would leave their neighbours selected instead.
+        for row in self._selected_rows():
+            self.list.Select(row, False)
         self.entries = self.store.all()
         self.list.SetItemCount(len(self.entries))
         self.list.Refresh()
@@ -422,7 +426,7 @@ class QueuePanel(wx.Panel):
     # -- keys and menu -------------------------------------------------------
 
     def on_key(self, event):
-        if event.GetKeyCode() == wx.WXK_DELETE:
+        if event.GetKeyCode() in (wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE):
             self.on_remove_selected(None)
             return
         event.Skip()

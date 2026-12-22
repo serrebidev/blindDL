@@ -7,6 +7,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import ssl
 import stat
@@ -279,9 +280,13 @@ def test_macos_deno_falls_back_to_a_user_install_without_homebrew():
 
 def _helper_arguments(popen):
     """The helper's own arguments, past the cmd.exe that runs it."""
-    command = popen.call_args.args[0]
-    assert command[1:3] == ["/d", "/c"]
-    return command[3:]
+    return _quoted_arguments(popen.call_args.args[0].partition('" ')[2])
+
+
+def _quoted_arguments(parameters):
+    """What cmd.exe is told to run: /s strips the outer pair of quotes."""
+    assert parameters.startswith('/d /s /c "') and parameters.endswith('"')
+    return re.findall(r'"([^"]*)"', parameters[len('/d /s /c "'):-1])
 
 
 def _staged_helper(popen):
@@ -453,10 +458,22 @@ def test_a_protected_portable_folder_uses_a_uac_helper(tmp_path):
 
     elevated.assert_called_once()
     ordinary.assert_not_called()
-    shell, arguments = elevated.call_args.args
+    shell, parameters = elevated.call_args.args
     assert shell == "cmd.exe"
-    assert arguments[:2] == ["/d", "/c"]
-    Path(arguments[2]).unlink(missing_ok=True)
+    Path(_quoted_arguments(parameters)[0]).unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires cmd.exe")
+def test_a_helper_in_a_folder_with_an_ampersand_still_runs(tmp_path):
+    folder = tmp_path / "Tom & Jerry (1)"
+    folder.mkdir()
+    helper = folder / "helper.bat"
+    helper.write_text('@echo off\r\nset "A=[%~1][%~2]"\r\nset A\r\n', encoding="ascii")
+    shell = updater._find_windows_shell()
+    parameters = updater._windows_helper_parameters(helper, ["R&B", "plain"])
+    done = subprocess.run(f'"{shell}" {parameters}', capture_output=True,
+                          text=True, timeout=60)
+    assert done.stdout.splitlines()[0] == "A=[R&B][plain]", done.stderr
 
 
 def test_the_helper_outlives_the_blinddl_that_started_it(tmp_path):
@@ -669,11 +686,14 @@ def test_one_file_held_by_something_else_no_longer_loses_the_update(tmp_path):
     (source / "_internal" / "new-runtime.dll").write_bytes(b"new")
     held = target / "_internal" / "held-by-the-sync-client.dll"
     held.write_bytes(b"old")
+    mine = target / "my recording.mp3"
+    mine.write_bytes(b"mine")
 
     helper = updater._stage_windows_helper()
     result_path = tmp_path / "result.json"
     log_path = tmp_path / "helper.log"
     holder = _holding(held)
+    my_holder = _holding(mine)
     try:
         completed = subprocess.run(
             [
@@ -694,8 +714,15 @@ def test_one_file_held_by_something_else_no_longer_loses_the_update(tmp_path):
         # down so that it does not stay there forever.
         assert held.is_file()
         note = tmp_path / updater.LEFTOVERS_NAME
-        assert str(held) in note.read_text(encoding="utf-8-sig")
+        listed = note.read_text(encoding="utf-8-sig")
+        assert str(held) in listed
+        # The list is a list of files to delete, so the user's own is not on it.
+        assert str(mine) not in listed
+        assert mine.read_bytes() == b"mine"
     finally:
+        my_holder.terminate()
+        my_holder.wait(timeout=30)
+        my_holder.stdout.close()
         holder.terminate()
         holder.wait(timeout=30)
         holder.stdout.close()

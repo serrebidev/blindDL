@@ -52,7 +52,7 @@ More serrebi projects: [projects.serrebiradio.com](https://projects.serrebiradio
 - Searches music by track title, album, playlist, or artist, and downloads a whole album or playlist as every track on it. Album rows say how many tracks are on them, so a single is not mistaken for a record.
 - Opens the album or the artist behind any Deezer or Apple Music result, so a search is somewhere to browse from rather than a list that ends.
 - Uses native controls, labeled fields, status-bar announcements, context menus, and complete keyboard operation.
-- Text size reaches every window: View, **Bigger text** (Ctrl+Plus, or Ctrl+=), **Smaller text** (Ctrl+Minus, or Ctrl+the keypad's minus) and **Normal text** (Ctrl+0). The whole window is resized rather than a label here and there, dialogs opened afterwards match, and the size is remembered between runs.
+- Text size reaches every window: View, **Bigger text** (Ctrl+Plus, or Ctrl+=), **Smaller text** (Ctrl+Minus, or Ctrl+the keypad's minus) and **Normal text** (Ctrl+Shift+N). The whole window is resized rather than a label here and there, dialogs opened afterwards match, and the size is remembered between runs.
 - Speaks its status-bar announcements through NVDA, JAWS, and friends, and shows them on a Braille display, so a finished search or a failed download arrives on its own. Turn it off in Settings, Window.
 
 Optional adult and account-based sites are supported and switched off by default; see [docs/optional-sites.md](docs/optional-sites.md) if you want them.
@@ -265,7 +265,7 @@ python scripts/publish_release.py v0.24.25
 - Ctrl+F — jump to search
 - Ctrl+P — play or pause the player, from any tab (Playback menu; Stop and the sleep timer are there too)
 - Ctrl+Shift+M — more search results, from the sites that have further pages
-- Ctrl+Plus, Ctrl+Minus, Ctrl+0 — bigger, smaller and normal text size (View menu)
+- Ctrl+Plus, Ctrl+Minus, Ctrl+Shift+N — bigger, smaller and normal text size (View menu)
 - Ctrl+O — open the download folder
 - Ctrl+, — open Settings
 - Ctrl+U — check for updates (Help menu)

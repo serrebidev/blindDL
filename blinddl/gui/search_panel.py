@@ -1666,6 +1666,7 @@ class SearchPanel(wx.Panel):
         self.kind_able = kind_able
         self.kind_unable = kind_unable
         self.search_btn.Disable()
+        self.more_btn.Enable()
 
         # Everything below is tagged with this token, so results still
         # trickling in from a previous search are ignored.
@@ -2002,7 +2003,8 @@ class SearchPanel(wx.Panel):
         if depth > 1:
             # A deeper run adds to what is on screen, so the list is left
             # where the user is reading it and only the new rows arrive.
-            wx.CallAfter(self._deeper_done, token, items, engine)
+            # _deeper_search says how many there were once this returns.
+            wx.CallAfter(self._add_site, token, engine, "", items)
             return
         wx.CallAfter(self._search_done, token, items, engine, asked)
 
@@ -2069,6 +2071,7 @@ class SearchPanel(wx.Panel):
             return
         self.search_btn.Enable()
         self.stop_btn.Disable()
+        self.done = True
         self.frame.announce("Search failed.")
         wx.MessageBox(
             f"Search failed:\n{error}", "blindDL", wx.OK | wx.ICON_ERROR, self
@@ -2118,10 +2121,12 @@ class SearchPanel(wx.Panel):
         self.render_timer.StartOnce(100)
         if self.done:
             # A late site reports once, not once for every result it returned.
-            self.frame.announce(
-                f"{self._result_count()}, latest from {source}. "
-                f"{self._pending_phrase()}"
-            )
+            # While More results runs, _deeper_done speaks for all of them.
+            if self.more_btn.IsEnabled():
+                self.frame.announce(
+                    f"{self._result_count()}, latest from {source}. "
+                    f"{self._pending_phrase()}"
+                )
             if not self._pending():
                 self.timer.Stop()
                 self.stop_btn.Disable()
@@ -2152,6 +2157,7 @@ class SearchPanel(wx.Panel):
         self._soulseek_streaming = False
         self.stop_btn.Disable()
         self.search_btn.Enable()
+        self.more_btn.Enable()
         self.timer.Stop()
         self.frame.announce("Search stopped.")
 
@@ -2189,6 +2195,8 @@ class SearchPanel(wx.Panel):
     @staticmethod
     def _dedup_key(item):
         """Normalised artist + title for deduplication."""
+        if item.get("kind") == "torrent" and item.get("infohash"):
+            return "torrent\x00" + str(item["infohash"]).casefold()
         if item.get("kind") == "soulseek":
             # Peer availability is essential on Soulseek: two copies of the
             # same song are distinct choices with different queues and speeds.
@@ -2207,8 +2215,14 @@ class SearchPanel(wx.Panel):
         # tracks keep the artist+title key, which is what merges the same
         # song returned by Deezer and Side B.
         collection = kind if kind.endswith(("_album", "_playlist")) else ""
+        if kind == "book":
+            # An EPUB and a PDF of one book are a choice, not a duplicate.
+            collection = "book " + str(item.get("format") or "").lower()
         title = str(item.get("title") or "").strip().lower()
-        artist = str(item.get("artist") or "").strip().lower()
+        # Two channels' videos of one name are two videos.
+        artist = str(
+            item.get("artist") or item.get("uploader") or ""
+        ).strip().lower()
         # Remove punctuation and extra whitespace for fuzzy matching.
         title = _DEDUP_PUNCTUATION.sub("", title)
         artist = _DEDUP_PUNCTUATION.sub("", artist)
@@ -2464,8 +2478,15 @@ class SearchPanel(wx.Panel):
         """
         if self.closing or not self.more_btn.IsEnabled():
             return
-        if self._search_args is None or not self.done:
+        if (self._search_args is None or not self.done
+                or not self.search_btn.IsEnabled()):
             self.frame.announce("Wait for this search to finish first.")
+            return
+        if self.browse_history:
+            self.frame.announce(
+                "This list is not the search. Go back to the search results "
+                "first."
+            )
             return
         engine = self.result_engine
         if not can_go_deeper(engine):
@@ -2475,7 +2496,15 @@ class SearchPanel(wx.Panel):
             )
             return
         self.depth += 1
-        self._deeper_from = self._result_count()
+        self._deeper_from = len(self.results)
+        if self.stop is None or self.stop.is_set():
+            # Stopped, or stepped back out of an album: the old signal would
+            # stop this run before it began.
+            self.stop = threading.Event()
+            self.token = object()
+        # These have answered once already, and are being asked again.
+        self.shown_sources -= {
+            "", deezer_backend._SEARCH_SOURCE, mixcloud_backend.SEARCH_SOURCE}
         self.more_btn.Disable()
         self.frame.announce(f"Looking further into {ENGINE_LABELS[engine]}...")
         threading.Thread(
@@ -2522,16 +2551,15 @@ class SearchPanel(wx.Panel):
             thread.start()
         for thread in threads:
             thread.join()
-        wx.CallAfter(self._deeper_done, token, [], engine)
+        wx.CallAfter(self._deeper_done, token)
 
-    def _deeper_done(self, token, items, engine):
-        """Add a deeper run's rows and say how many of them there were."""
+    def _deeper_done(self, token):
+        """Say how many rows a deeper run added."""
         if self.closing or token is not self.token:
             return
         self.more_btn.Enable()
-        self._add_site(token, engine, "", items)
         self._flush_results()
-        added = self._result_count() - self._deeper_from
+        added = len(self.results) - self._deeper_from
         if added:
             self.frame.announce(
                 f"{added} more. {self._result_count()} in the list."
@@ -2852,6 +2880,7 @@ class SearchPanel(wx.Panel):
         self.render_timer.Stop()
         self.search_btn.Disable()
         self.stop_btn.Disable()
+        self.more_btn.Enable()
         self.frame.announce(announcement)
         threading.Thread(
             target=self._run_browse,
@@ -3292,13 +3321,14 @@ class SearchPanel(wx.Panel):
     def on_open_browser(self, event):
         import webbrowser
 
+        count = 0
         for index in self._selected_indices():
             if index >= len(self.results):
                 continue
             url = preview.result_url(self.results[index])
             if url:
                 webbrowser.open(url)
-        count = len(self._selected_indices())
+                count += 1
         noun = "link" if count == 1 else "links"
         self.frame.announce(f"Opened {count} {noun} in browser.")
 

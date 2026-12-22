@@ -10,7 +10,7 @@ import threading
 import wx
 
 from .. import soulseek_backend
-from .listctrl import ListCtrl
+from .listctrl import ListCtrl, restore_rows
 
 
 def _clock(timestamp):
@@ -25,6 +25,7 @@ class ChatPanel(wx.Panel):
         super().__init__(parent)
         self.frame = frame
         self._alive = True
+        self._refilling = False
         self._rooms = []
         self._joining_private = False
 
@@ -163,6 +164,10 @@ class ChatPanel(wx.Panel):
                 str(room["name"]).casefold(),
             ),
         )
+        row = self.rooms_list.GetFocusedItem()
+        focused = self.rooms_list.GetItemText(row) if row >= 0 else None
+        row = self.rooms_list.GetFirstSelected()
+        selected = {self.rooms_list.GetItemText(row)} if row >= 0 else set()
         self.rooms_list.DeleteAllItems()
         for room in rows:
             key = str(room["name"]).casefold()
@@ -177,8 +182,16 @@ class ChatPanel(wx.Panel):
                 else "Available"
             )
             self.rooms_list.SetItem(row, 3, str(int(room.get("user_count") or 0)))
+        self._refilling = True
+        try:
+            restore_rows(self.rooms_list, [str(room["name"]) for room in rows],
+                         focused, selected)
+        finally:
+            self._refilling = False
 
     def on_room_selected(self, event):
+        if self._refilling:
+            return  # not a choice, and the room box may hold another name
         row = event.GetIndex()
         room = self.rooms_list.GetItemText(row, 0)
         room_type = self.rooms_list.GetItemText(row, 1)

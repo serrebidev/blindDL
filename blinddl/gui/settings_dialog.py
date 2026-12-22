@@ -24,6 +24,7 @@ from .. import (
     ytdlp_backend,
     zlibrary_backend,
 )
+from ..config import app_data_dir
 from ..global_hotkey import parse_hotkey
 from . import media_player, sounds
 from .notebook import Notebook
@@ -1491,7 +1492,10 @@ class SettingsDialog(wx.Dialog):
 
         from .. import browser_cookies
 
-        descriptor, out = tempfile.mkstemp(suffix=".txt", prefix="am_cookies_")
+        # Not the system's temporary folder: that gets cleaned out, and the
+        # setting would be left naming a file that is gone.
+        descriptor, out = tempfile.mkstemp(
+            suffix=".txt", prefix="am_cookies_", dir=app_data_dir())
         os.close(descriptor)
         try:
             label = browser_cookies.export_apple_music_cookies(
@@ -1535,7 +1539,8 @@ class SettingsDialog(wx.Dialog):
 
         from .. import browser_cookies
 
-        descriptor, out = tempfile.mkstemp(suffix=".txt", prefix="cookies_")
+        descriptor, out = tempfile.mkstemp(
+            suffix=".txt", prefix="cookies_", dir=app_data_dir())
         os.close(descriptor)
         try:
             label = browser_cookies.export_cookies(
@@ -1693,7 +1698,9 @@ class SettingsDialog(wx.Dialog):
 
     def apply(self):
         """Write the dialog values back into the config object."""
-        self.config["download_dir"] = self.dir_picker.GetPath()
+        # A blank folder would mean whatever folder blindDL was started in.
+        self.config["download_dir"] = (
+            self.dir_picker.GetPath().strip() or self.config["download_dir"])
         self.config["audio_only"] = self.audio_only_check.GetValue()
         self.config["audio_format"] = AUDIO_FORMAT_CHOICES[
             self.format_choice.GetSelection()

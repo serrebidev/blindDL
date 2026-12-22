@@ -15,7 +15,7 @@ import threading
 import wx
 
 from .. import soulseek_backend
-from .listctrl import ListCtrl
+from .listctrl import ListCtrl, restore_rows
 
 
 class FriendsPanel(wx.Panel):
@@ -23,6 +23,7 @@ class FriendsPanel(wx.Panel):
         super().__init__(parent)
         self.frame = frame
         self._alive = True
+        self._refilling = False
 
         sizer = wx.BoxSizer(wx.VERTICAL)
         username_row = wx.BoxSizer(wx.HORIZONTAL)
@@ -101,17 +102,31 @@ class FriendsPanel(wx.Panel):
             self._show_friends(event.get("friends", []))
 
     def _show_friends(self, friends):
-        selected = self.username_text.GetValue()
-        self.friends_list.DeleteAllItems()
-        for friend in friends:
-            row = self.friends_list.InsertItem(
-                self.friends_list.GetItemCount(), friend["username"]
-            )
-            self.friends_list.SetItem(row, 1, friend.get("status", "Unknown"))
-            if friend["username"].casefold() == selected.casefold():
-                self.friends_list.Select(row)
+        selected = self.username_text.GetValue().casefold()
+        row = self.friends_list.GetFocusedItem()
+        focused = (self.friends_list.GetItemText(row).casefold()
+                   if row >= 0 else None)
+        self._refilling = True
+        try:
+            self.friends_list.DeleteAllItems()
+            for friend in friends:
+                row = self.friends_list.InsertItem(
+                    self.friends_list.GetItemCount(), friend["username"]
+                )
+                self.friends_list.SetItem(
+                    row, 1, friend.get("status", "Unknown"))
+            restore_rows(
+                self.friends_list,
+                [friend["username"].casefold() for friend in friends],
+                focused, {selected})
+        finally:
+            self._refilling = False
 
     def on_friend_selected(self, event):
+        if self._refilling:
+            # Only a friend's status changed. Addressing the Messages tab now
+            # would replace the name of whoever is being written to there.
+            return
         username = self.friends_list.GetItemText(event.GetIndex())
         self.username_text.SetValue(username)
         # Selecting a friend addresses the Messages tab at them, without

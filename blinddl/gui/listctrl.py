@@ -324,3 +324,16 @@ class _GtkListCtrl(dv.DataViewCtrl):
 
 
 ListCtrl = wx.ListCtrl if NATIVE else _GtkListCtrl
+
+
+def restore_rows(control, keys, focused, selected):
+    """Put focus and selection back on the rows they were on before a refill.
+
+    *keys* names each row now in the list, *focused* is the key that had the
+    focus and *selected* the keys that were selected.
+    """
+    for row, key in enumerate(keys):
+        if key in selected:
+            control.Select(row)
+        if key == focused:
+            control.Focus(row)

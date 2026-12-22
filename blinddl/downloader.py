@@ -38,7 +38,7 @@ from . import (
     updater,
     ytdlp_backend,
 )
-from .config import app_data_dir
+from .config import app_data_dir, keep_unreadable
 
 STATUS_QUEUED = "Queued"
 STATUS_DOWNLOADING = "Downloading"
@@ -481,6 +481,7 @@ class DownloadQueue:
                     existing.percent = 0.0
                     existing.result_path = ""
                 existing.cancel_event.clear()
+                existing.pause_event.clear()
                 existing.pause_requested = False
                 existing.add_action = (
                     ADD_QUEUED if missing_result else ADD_RESUMED
@@ -694,17 +695,25 @@ class DownloadQueue:
         if not value:
             return ""
         target = os.path.abspath(value)
-        roots = []
-        download_root = str(self.config.get("download_dir") or "").strip()
-        if download_root:
-            roots.append(os.path.abspath(download_root))
-        torrent_root = str(self.config.get("torrent_dir") or "").strip()
-        if torrent_root:
-            roots.append(os.path.abspath(torrent_root))
+        folded = os.path.normcase(target)
+        roots = [
+            os.path.normcase(os.path.abspath(root))
+            for name in ("download_dir", "torrent_dir")
+            if (root := str(self.config.get(name) or "").strip())
+        ]
+        # A torrent and an external Apple Music download report the folder
+        # they were saved into, not their own files. That folder is shared
+        # with everything else in it, so it is never this row's to delete.
+        shared = list(roots)
+        if item.folder:
+            shared += [os.path.join(root, os.path.normcase(item.folder))
+                       for root in roots]
+        if any(folder == folded or folder.startswith(folded + os.sep)
+               for folder in shared):
+            return ""
         for root in roots:
             try:
-                if (root and target != root
-                        and os.path.commonpath((root, target)) == root):
+                if os.path.commonpath((root, folded)) == root:
                     return target
             except ValueError:
                 continue
@@ -980,9 +989,11 @@ class DownloadQueue:
         except FileNotFoundError:
             return
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            keep_unreadable(self._state_path)
             return
-        records = document.get("items", []) if isinstance(document, dict) else []
+        records = document.get("items", []) if isinstance(document, dict) else None
         if not isinstance(records, list):
+            keep_unreadable(self._state_path)
             return
         resume_seeds = bool(
             self.config.get("torrent_engine") and torrent_engine.available()
@@ -990,7 +1001,7 @@ class DownloadQueue:
         for record in records:
             try:
                 self.items.append(self._item_from_record(record, resume_seeds))
-            except (ImportError, OSError, TypeError, ValueError, OverflowError) as exc:
+            except Exception as exc:  # noqa: BLE001 - one bad row, not a crash
                 item = DownloadItem("Recovered download", "unknown", None)
                 item.status = STATUS_ERROR
                 item.error = f"Could not restore saved download: {exc}"
@@ -1014,7 +1025,9 @@ class DownloadQueue:
             try:
                 os.makedirs(parent, exist_ok=True)
                 with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-                    json.dump(document, handle, indent=2, ensure_ascii=False)
+                    # Escaped, because a title can hold half a surrogate
+                    # pair, which UTF-8 refuses to write.
+                    json.dump(document, handle, indent=2)
                     handle.flush()
                     os.fsync(handle.fileno())
                 try:
@@ -1356,7 +1369,8 @@ class DownloadQueue:
 
         return archive_backend.download(
             item.payload, self._out_dir(item), progress_cb=progress,
-            cancel_event=item.cancel_event)
+            cancel_event=item.cancel_event,
+            keep_partial_event=item.pause_event)
 
     def _run_soulseek(self, item):
         def progress(info):

@@ -4,6 +4,7 @@
 
 """Main window: notebook tabs, menus, status bar, queue/subscription wiring."""
 
+import logging
 import os
 import sys
 import threading
@@ -295,7 +296,7 @@ class MainFrame(wx.Frame):
         self.ID_TEXT_SMALLER = wx.NewIdRef()
         view_menu.Append(self.ID_TEXT_SMALLER, "&Smaller text\tCtrl+-")
         self.ID_TEXT_NORMAL = wx.NewIdRef()
-        view_menu.Append(self.ID_TEXT_NORMAL, "&Normal text\tCtrl+0")
+        view_menu.Append(self.ID_TEXT_NORMAL, "&Normal text\tCtrl+Shift+N")
 
         # The player belongs to whichever tab is in front, and finding its
         # buttons means leaving the list you are reading. These act on it
@@ -732,7 +733,10 @@ class MainFrame(wx.Frame):
     def _on_item_update(self, item):
         if self._closing:
             return
-        self.downloads_panel.update_item(item)
+        # A notification can arrive after its row was removed; drawing it then
+        # would put back a row that no command can act on.
+        if self.queue._find(item.id) is not None:
+            self.downloads_panel.update_item(item)
         if (item.status == STATUS_DONE and not item.seeding
                 and self.config["auto_clear_finished"]):
             # Only the clean finishes go. A failed or cancelled download
@@ -1113,7 +1117,12 @@ class MainFrame(wx.Frame):
                 self.on_global_hotkey
             )
         text = self._hotkey_label()
-        if not self._hotkey_window.register(text):
+        try:
+            registered = self._hotkey_window.register(text)
+        except ValueError:
+            # A hand-edited or older setting must not stop blindDL starting.
+            registered = False
+        if not registered:
             self.announce(
                 f"blindDL could not register the global hotkey {text}: "
                 "another program may already be using it. Pick a different "
@@ -1238,15 +1247,21 @@ class MainFrame(wx.Frame):
         self.subs_panel.shutdown()
         self.downloads_panel.shutdown()
         self.subs.stop()
-        # Active rows become resumable Queued rows on the next start, and
-        # completed seeds are recorded before libtorrent is shut down.
-        self.queue.shutdown()
-        # Seeding stops here, so this is the last chance to write down how
-        # far each torrent got.
-        torrent_engine.shutdown()
-        # This writes Soulseek share and transfer caches and closes listening
-        # ports before the native window disappears.
-        soulseek_backend.shutdown()
+        for shutdown in (
+            # Active rows become resumable Queued rows on the next start, and
+            # completed seeds are recorded before libtorrent is shut down.
+            self.queue.shutdown,
+            # Seeding stops here, so this is the last chance to write down how
+            # far each torrent got.
+            torrent_engine.shutdown,
+            # This writes Soulseek share and transfer caches and closes
+            # listening ports before the native window disappears.
+            soulseek_backend.shutdown,
+        ):
+            try:
+                shutdown()
+            except Exception:  # noqa: BLE001 - the window must still close
+                logging.getLogger(__name__).exception("Shutdown step failed")
         if self.tray is not None:
             self.tray.dispose()
             self.tray = None

@@ -29,7 +29,7 @@ import os
 import threading
 from urllib.parse import urlsplit, urlunsplit
 
-from .config import app_data_dir
+from .config import app_data_dir, keep_unreadable
 
 STATE_VERSION = 1
 
@@ -245,9 +245,11 @@ class SavedQueue:
         except FileNotFoundError:
             return
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            keep_unreadable(self._path)
             return
-        records = document.get("items", []) if isinstance(document, dict) else []
+        records = document.get("items", []) if isinstance(document, dict) else None
         if not isinstance(records, list):
+            keep_unreadable(self._path)
             return
         for record in records:
             if not isinstance(record, dict) or not isinstance(

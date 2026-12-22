@@ -8,6 +8,7 @@ import copy
 import json
 import math
 import os
+import shutil
 import threading
 
 from platformdirs import user_config_dir
@@ -25,6 +26,18 @@ def app_data_dir():
     path = os.path.abspath(os.path.expanduser(path))
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def keep_unreadable(path):
+    """Keep a copy of a saved file that could not be read.
+
+    The next save writes over it, and a damaged file is often one that can
+    still be mended by hand -- a followed list lost for good is not.
+    """
+    try:
+        shutil.copy2(path, path + ".unreadable")
+    except OSError:
+        pass
 
 
 # Saved configs carry every key, so a changed default would never reach a
@@ -341,9 +354,13 @@ class Config:
         try:
             with open(self.path, encoding="utf-8") as f:
                 saved = json.load(f)
+        except FileNotFoundError:
+            return
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            keep_unreadable(self.path)
             return
         if not isinstance(saved, dict):
+            keep_unreadable(self.path)
             return
         for key, value in saved.items():
             if key not in self.data:

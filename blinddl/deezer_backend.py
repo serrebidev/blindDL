@@ -463,6 +463,8 @@ def _tag_mp3(path, meta, cover, lyrics):
     if cover:
         tags.add(APIC(encoding=3, mime="image/jpeg", type=3,
                       desc="Cover", data=cover))
+    # v2.3 has no TDRC frame: unconverted, players see a file with no year.
+    tags.update_to_v23()
     tags.save(path, v2_version=3)
 
 
@@ -1096,6 +1098,24 @@ def _request_media_sources(session, fmt, track_token):
     return _media_candidates(payload), payload.get("errors")
 
 
+def _own_path(path, album):
+    """*path*, moved aside when a track of another album already has it.
+
+    The name carries artist, number and title, which "01 - Intro" on two of
+    one artist's albums share; the second used to replace the first.
+    """
+    from mutagen import File, MutagenError
+
+    try:
+        there = (File(path, easy=True) or {}).get("album") or [""]
+    except (MutagenError, OSError):
+        return path  # nothing there, or nothing worth keeping
+    if not album or not there[0] or there[0] == album:
+        return path
+    stem, extension = os.path.splitext(path)
+    return f"{stem} ({_sanitize(album)}){extension}"
+
+
 def _sanitize(name, fallback="track"):
     # Mirror creator_backend._safe_component: strip illegal/control chars,
     # collapse whitespace, strip leading/trailing dots and spaces, and
@@ -1275,8 +1295,9 @@ def download(url, out_dir, config, progress_cb=None, cancel_event=None,
     title = _sanitize(meta.get("SNG_TITLE") or track_id)
     track_number = str(meta.get("TRACK_NUMBER") or "").strip()
     prefix = f"{int(track_number):02d} - " if track_number.isdecimal() else ""
-    dest = os.path.join(
-        out_dir, artist, f"{prefix}{artist} - {title}.{ext}")
+    dest = _own_path(
+        os.path.join(out_dir, artist, f"{prefix}{artist} - {title}.{ext}"),
+        str(meta.get("ALB_TITLE") or ""))
 
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     # Decrypt into a staging file and move it into place only when complete,

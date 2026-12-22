@@ -215,7 +215,9 @@ def download_deezer(url, out_dir, config, progress_cb=None,
     title = deezer_backend._sanitize(meta["SNG_TITLE"] or str(track_id))
     number = str(meta["TRACK_NUMBER"]).strip()
     prefix = f"{int(number):02d} - " if number.isdecimal() else ""
-    dest = os.path.join(out_dir, artist, f"{prefix}{artist} - {title}.flac")
+    dest = deezer_backend._own_path(
+        os.path.join(out_dir, artist, f"{prefix}{artist} - {title}.flac"),
+        str(meta.get("ALB_TITLE") or ""))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     # Same staging rule as Deezer: a half-written file never sits at the
     # final path.

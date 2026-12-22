@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 
-from .config import app_data_dir
+from .config import app_data_dir, keep_unreadable
 from . import (
     applemusic_backend,
     deezer_backend,
@@ -231,16 +231,18 @@ class SubscriptionStore:
     # -- persistence ------------------------------------------------------
 
     def load(self):
+        self.subs = []
         try:
             with open(self.path, encoding="utf-8") as f:
                 saved = json.load(f)
+        except FileNotFoundError:
+            return
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            self.subs = []
+            keep_unreadable(self.path)
             return
         if not isinstance(saved, list):
-            self.subs = []
+            keep_unreadable(self.path)
             return
-        self.subs = []
         for item in saved:
             if not isinstance(item, dict):
                 continue
@@ -390,19 +392,11 @@ class SubscriptionStore:
             self.queue.add_soulseek(entry, entry["title"])
             return 1
         if kind.endswith(("_album", "_playlist")):
-            tracks = collection_tracks(item, self.config)
-            if not tracks:
-                # An empty listing is a catalogue that could not be read
-                # this time, not a release with nothing on it: raising
-                # here leaves the item unseen, so the existing per-item
-                # error handling reports it and the next check tries
-                # again -- the same rule the saved queue applies.
-                raise RuntimeError("no tracks listed")
-            release_folder = search_kind.collection_folder(item) or folder
-            for track in tracks:
+            rows = self._expand(item, folder)
+            for track, release_folder in rows:
                 self.queue_item(track, folder=release_folder,
                                 audio_only=audio_only)
-            return len(tracks)
+            return len(rows)
         if kind.startswith("applemusic"):
             self.queue.add_applemusic(item["url"], item["title"],
                                       folder=folder)
@@ -414,18 +408,57 @@ class SubscriptionStore:
                              audio_only=audio_only, folder=folder)
         return 1
 
-    def queue_all(self, items, folder="", audio_only=None):
-        """Queue a whole listing; returns (transfers added, errors)."""
+    def _expand(self, item, folder=""):
+        """The (row, folder) pairs one listed item downloads as.
+
+        A release is read from its catalogue here, which is network work, so
+        this has to run before the queue's batch is opened: the batch holds
+        the queue's lock, and every download and the window wait on that.
+        """
+        if not str(item.get("kind") or "").endswith(("_album", "_playlist")):
+            return [(item, folder)]
+        tracks = collection_tracks(item, self.config)
+        if not tracks:
+            # An empty listing is a catalogue that could not be read
+            # this time, not a release with nothing on it: raising
+            # here leaves the item unseen, so the existing per-item
+            # error handling reports it and the next check tries
+            # again -- the same rule the saved queue applies.
+            raise RuntimeError("no tracks listed")
+        release_folder = search_kind.collection_folder(item) or folder
+        return [(track, release_folder) for track in tracks]
+
+    def _queue_listing(self, items, folder, audio_only):
+        """Queue *items*; returns (items queued, transfers added, errors)."""
+        ready = []
+        queued = []
         added = 0
         errors = []
+
+        def failed(item, exc):
+            errors.append(
+                str(item.get("title") or item.get("id")) + ": " + str(exc))
+
+        for item in items:
+            try:
+                ready.append((item, self._expand(item, folder)))
+            except Exception as exc:  # noqa: BLE001 - reported back
+                failed(item, exc)
         with self.queue.batch_additions():
-            for item in items:
+            for item, rows in ready:
                 try:
-                    added += self.queue_item(item, folder, audio_only)
+                    for row, row_folder in rows:
+                        added += self.queue_item(row, row_folder, audio_only)
                 except Exception as exc:  # noqa: BLE001 - reported back
-                    errors.append(
-                        str(item.get("title") or item.get("id")) + ": "
-                        + str(exc))
+                    failed(item, exc)
+                    continue
+                queued.append(item)
+        return queued, added, errors
+
+    def queue_all(self, items, folder="", audio_only=None):
+        """Queue a whole listing; returns (transfers added, errors)."""
+        _queued, added, errors = self._queue_listing(
+            items, folder, audio_only)
         return added, errors
 
     def _check_one(self, sub_id, audio_only=None):
@@ -446,8 +479,6 @@ class SubscriptionStore:
         # and a set would hand back an arbitrary order.
         seen_ids = list(sub.get("seen_ids") or [])
         seen = set(seen_ids)
-        new_ids = []
-        new_count = 0
         # A followed channel or playlist puts what it publishes in a folder
         # named after it, the same way a channel URL downloaded by hand
         # does. An artist's releases name their own folders instead, one per
@@ -457,23 +488,17 @@ class SubscriptionStore:
             # A person's files are filed under their name by the queue
             # itself, so the subscription does not name a folder as well.
             folder = ""
-        errors = []
-        with self.queue.batch_additions():
-            for item in items:
-                if item["id"] in seen:
-                    continue
-                try:
-                    self.queue_item(item, folder, audio_only)
-                except Exception as exc:  # noqa: BLE001 - reported back
-                    # A release that could not be read this time is not
-                    # marked as seen, so the next check tries it again.
-                    errors.append(
-                        str(item.get("title") or item.get("id")) + ": "
-                        + str(exc))
-                    continue
-                seen.add(item["id"])
-                new_ids.append(item["id"])
-                new_count += 1
+        unseen = {}
+        for item in items:
+            if item["id"] not in seen:
+                unseen.setdefault(item["id"], item)
+        # A release that could not be read this time is not marked as seen,
+        # so the next check tries it again.
+        queued, _added, errors = self._queue_listing(
+            unseen.values(), folder, audio_only)
+        new_ids = [item["id"] for item in queued]
+        new_count = len(new_ids)
+        seen.update(new_ids)
         if search_order.normalize(
                 sub.get("order", search_order.ORDER_RELEVANCE)
         ) == search_order.ORDER_RECENT:

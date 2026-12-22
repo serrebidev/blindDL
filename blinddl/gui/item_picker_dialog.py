@@ -164,6 +164,7 @@ class ItemPickerDialog(wx.Dialog):
             self.player = MediaPlayerPanel(self, self.frame, video_height=120)
             self.player.play_request = self.play_focused
             self.player.finished_request = self._track_finished
+            self.player.failed_request = self._track_finished
             self.frame.register_player(self.player)
             sizer.Add(
                 self.player, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
@@ -362,9 +363,9 @@ class ItemPickerDialog(wx.Dialog):
         )
 
     def _track_finished(self):
-        """A track played to its end: move on to the next ticked one.
+        """A track is over: move on to the next ticked one.
 
-        Only reached when playback ended by itself. Stopping the player, or
+        Only reached when playback ended by itself, or could not be decoded. Stopping the player, or
         starting something else, ends the run instead of advancing it --
         Stop has to mean stop.
         """
@@ -465,6 +466,7 @@ class ItemPickerDialog(wx.Dialog):
         if self.player is not None:
             player, self.player = self.player, None
             player.finished_request = None
+            player.failed_request = None
             player.shutdown()
             if self.frame is not None:
                 self.frame.unregister_player(player)

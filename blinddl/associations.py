@@ -21,6 +21,7 @@ something the system will not allow.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -154,9 +155,12 @@ def _register_linux():
     """
     path = _desktop_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    executable = (os.path.abspath(sys.executable)
-                  if getattr(sys, "frozen", False)
-                  else f"{os.path.abspath(sys.executable)} -m blinddl")
+    # Quoted the way the desktop entry format asks, for a path with a space.
+    executable = '"' + re.sub(
+        r'(["`$\\])', r"\\\1", os.path.abspath(sys.executable)
+    ).replace("%", "%%") + '"'
+    if not getattr(sys, "frozen", False):
+        executable += " -m blinddl"
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(
             "[Desktop Entry]\n"
