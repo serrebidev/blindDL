@@ -69,11 +69,12 @@ def _load_auth(path, label):
         raise RuntimeError(
             f"Choose a {label} auth JSON file in Settings first.")
     try:
-        with open(path, encoding="utf-8") as stream:
+        # Notepad may put a byte order mark in front, which JSON refuses.
+        with open(path, encoding="utf-8-sig") as stream:
             value = json.load(stream)
     except FileNotFoundError as exc:
         raise RuntimeError(f"The {label} auth JSON file was not found.") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise RuntimeError(
             f"The {label} auth JSON file could not be read: {exc}") from exc
     if not isinstance(value, dict):

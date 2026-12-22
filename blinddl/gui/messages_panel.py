@@ -160,6 +160,7 @@ class MessagesPanel(wx.Panel):
         if not username or not message:
             self.frame.announce("Choose a recipient and enter a message.")
             return
+        self._sending = message
         self.send_button.Disable()
         threading.Thread(
             target=self._worker,
@@ -182,5 +183,8 @@ class MessagesPanel(wx.Panel):
     def _sent(self, result):
         if self._alive:
             self.send_button.Enable()
-            self.message_text.Clear()
-            self.message_text.SetFocus()
+            if self.message_text.GetValue().strip() == self._sending:
+                self.message_text.Clear()
+            # Not from another tab the user has moved to meanwhile.
+            if self.IsShownOnScreen():
+                self.message_text.SetFocus()

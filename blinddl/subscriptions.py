@@ -465,13 +465,16 @@ class SubscriptionStore:
         sub = self.get(sub_id)
         if sub is None:
             return 0, "Subscription not found."
+        # One that is switched off can still be checked by hand; one switched
+        # off while its listing was being read is left alone.
+        was_enabled = sub.get("enabled", True)
         try:
             items, title = self.listing(sub)
         except Exception as exc:  # noqa: BLE001 - shown to the user
             return 0, str(exc)
         with self._lock:
             sub = next((row for row in self.subs if row["id"] == sub_id), None)
-            if sub is None or not sub.get("enabled", True):
+            if sub is None or was_enabled and not sub.get("enabled", True):
                 return 0, ""
         if title:
             sub["title"] = title
@@ -505,7 +508,11 @@ class SubscriptionStore:
             # Keep persisted history oldest-to-newest even though the feed is
             # newest-first. The queue above still follows the requested order.
             new_ids.reverse()
-        if normalize_kind(sub.get("kind")) == KIND_USER:
+        if normalize_kind(sub.get("kind")) == KIND_USER and not items:
+            # Somebody whose client is still scanning shares nothing yet.
+            # Forgetting what they had would download all of it again.
+            pass
+        elif normalize_kind(sub.get("kind")) == KIND_USER:
             # A browse returns the whole share, so what someone no longer
             # shares is not worth remembering -- and dropping it is what
             # keeps the oldest ids from ageing out of a big share and

@@ -563,6 +563,8 @@ class MediaPlayerPanel(wx.Panel):
         location = getattr(self, "_location", "")
         if location:
             remember_position(location, 0, 0)
+        # Play from here starts again at the beginning, and so does this.
+        self._description_at = 0
         self.play_btn.SetLabel("&Play")
         self.position.SetValue(1000)
         self._report_status("")
@@ -600,7 +602,11 @@ class MediaPlayerPanel(wx.Panel):
                 return
             self.frame.announce("Choose media to play first.")
             return
-        if self._is_playing():
+        if self._is_playing() or self._description_paused:
+            # Holding the picture for a description looks paused already;
+            # Pause pressed then means stay paused once it has been read.
+            self._description_paused = False
+            self._end_description()
             self._pause()
             # Nothing moves while paused, so the position clock has nothing
             # left to read: it used to keep asking libVLC where it was, once
@@ -622,10 +628,14 @@ class MediaPlayerPanel(wx.Panel):
 
     def stop(self, silent=False):
         self.timer.Stop()
-        self._clear_sleep_fade()
         # Playback is ending, so a description's pause is not to be undone.
         self._description_paused = False
         self._end_description()
+        self._description_at = 0
+        if self._sleep_fading:
+            # The next item of a list arrived in the middle of the fade: the
+            # time is still up, so that one fades out instead.
+            self._sleep_deadline = time.monotonic()
         if not silent:
             # An explicit Stop is also the user saying they do not want to
             # be paused later. A load() in between -- the next item of a
@@ -635,6 +645,7 @@ class MediaPlayerPanel(wx.Panel):
         self._remember()
         if self._loaded:
             self._stop()
+        self._clear_sleep_fade()
         self.play_btn.SetLabel("&Play")
         self._set_time(0, length)
         self._report_status("")
@@ -666,8 +677,12 @@ class MediaPlayerPanel(wx.Panel):
 
     def _clear_sleep_fade(self):
         self.sleep_fade_timer.Stop()
-        self._sleep_fading = False
         self._sleep_fade_levels = []
+        if self._sleep_fading:
+            # Wherever the fade had got to, the sound goes back to what the
+            # volume control says, or the next thing played is near silent.
+            self._sleep_fading = False
+            self._set_volume(self.volume.GetValue())
 
     def _start_sleep_fade(self):
         """Take the volume down to nothing, then pause."""
@@ -692,10 +707,12 @@ class MediaPlayerPanel(wx.Panel):
         self._set_volume(self._sleep_fade_levels.pop(0))
         if self._sleep_fade_levels:
             return
-        self._clear_sleep_fade()
-        self._set_volume(self.volume.GetValue())
+        # A description holding the picture must not start it again.
+        self._description_paused = False
+        self._end_description()
         if self._is_playing():
             self._pause()
+        self._clear_sleep_fade()
         # Paused, so the position clock has nothing left to read: this is
         # what on_play_pause does on the way down, and for the same reason.
         self.timer.Stop()
@@ -797,6 +814,9 @@ class MediaPlayerPanel(wx.Panel):
             self._sync_description_position()
 
     def on_volume(self, event):
+        if self._description_volume is not None:
+            # Put back once the description has been read.
+            self._description_volume = self.volume.GetValue()
         self._set_volume(self.volume.GetValue())
 
     def _is_playing(self):
@@ -899,7 +919,7 @@ class MediaPlayerPanel(wx.Panel):
             return
         self._shutting_down = True
         self.timer.Stop()
-        self._clear_sleep_fade()
+        self.sleep_fade_timer.Stop()
         self.description_timer.Stop()
         self._report_status("")
         self._remember()

@@ -21,7 +21,7 @@ import wx
 
 from ..book_backend import BOOK_SUBFOLDER
 from ..runtime import open_file, open_folder
-from .listctrl import ListCtrl
+from .listctrl import ListCtrl, restore_rows
 from .media_player import MediaPlayerPanel
 
 AUDIO_EXTENSIONS = {
@@ -400,16 +400,29 @@ class LibraryPanel(wx.Panel):
             return
         announce = self._announce_refresh
         self._announce_refresh = False
+        changed = result != {
+            "roots": self.roots, "names": self.names, "paths": self.paths,
+            "dirs": self.dirs, "files": self.files}
+        # Where the reader is now, not where they were when the scan began.
+        focused = self.list.GetFocusedItem()
+        focused = (self._visible[focused]["path"]
+                   if 0 <= focused < len(self._visible) else file_path)
+        selected = {entry["path"] for entry in self._selected_entries()}
+        if self.tree.GetSelection().IsOk():
+            folder = self._selected_norm()
+        elif file_path:
+            selected.add(file_path)
         self.roots = result["roots"]
         self.names = result["names"]
         self.paths = result["paths"]
         self.dirs = result["dirs"]
         self.files = result["files"]
         self._root_norms = set(self.roots)
-        self._rebuild_tree()
-        self._select_folder(folder or "")
-        if file_path:
-            self._select_file(file_path)
+        if changed or not self.tree.GetSelection().IsOk():
+            self._rebuild_tree()
+            self._select_folder(folder or "")
+            restore_rows(self.list, [entry["path"] for entry in self._visible],
+                         focused, selected)
         if announce:
             folder_count = len(self.dirs)
             file_count = sum(len(records) for records in self.files.values())
@@ -551,13 +564,6 @@ class LibraryPanel(wx.Panel):
                 self.list.SetItem(row, 1, entry["kind"])
                 self.list.SetItem(row, 2, _format_size(entry["size"]))
 
-    def _select_file(self, path):
-        for row, entry in enumerate(self._visible):
-            if entry.get("path") == path:
-                self.list.Select(row)
-                self.list.Focus(row)
-                return
-
     def _selected_entry(self):
         row = self.list.GetFirstSelected()
         return self._visible[row] if 0 <= row < len(self._visible) else None
@@ -690,6 +696,8 @@ class LibraryPanel(wx.Panel):
                 wx.TheClipboard.Close()
             self.frame.announce(
                 f"Copied {len(entries)} path{'s' if len(entries) != 1 else ''}.")
+        else:
+            self.frame.announce("The clipboard is busy. Try again.")
 
     def _can_delete(self, entry):
         path = _norm(entry.get("path", ""))
@@ -735,6 +743,8 @@ class LibraryPanel(wx.Panel):
                     first_error = first_error or str(exc)
 
             def finish():
+                if not self._alive:
+                    return
                 suffix = f" First error: {first_error}" if first_error else ""
                 self.frame.announce(
                     f"Deleted {deleted} library item"

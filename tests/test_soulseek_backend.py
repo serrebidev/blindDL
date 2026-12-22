@@ -408,7 +408,7 @@ class SoulseekBackendTests(unittest.TestCase):
             {"username": "peer", "remote_path": "Track.flac"},
         )
 
-        def fake_download(payload, config, progress_cb, cancel_event):
+        def fake_download(payload, config, progress_cb, cancel_event, keep_partial_event=None):
             progress_cb(
                 {
                     "downloaded": 512,
@@ -443,7 +443,7 @@ class SoulseekBackendTests(unittest.TestCase):
         )
         attempts = 0
 
-        def fake_download(payload, config, progress_cb, cancel_event):
+        def fake_download(payload, config, progress_cb, cancel_event, keep_partial_event=None):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
@@ -482,7 +482,7 @@ class SoulseekBackendTests(unittest.TestCase):
             {"username": "peer", "remote_path": "Track.flac"},
         )
 
-        def interrupted(payload, config, progress_cb, cancel_event):
+        def interrupted(payload, config, progress_cb, cancel_event, keep_partial_event=None):
             cancel_event.set()
             raise soulseek_backend.SoulseekSettingsChanged()
 

@@ -318,7 +318,7 @@ class SavedQueue:
             except OSError:
                 pass
             os.replace(temporary, self._path)
-        except OSError:
+        except (OSError, ValueError):
             try:
                 os.remove(temporary)
             except OSError:

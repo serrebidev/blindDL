@@ -41,6 +41,7 @@ import os
 import re
 import threading
 import time
+import uuid
 import defusedxml.ElementTree as ET
 from difflib import SequenceMatcher
 from urllib.parse import quote
@@ -223,8 +224,12 @@ def _best_format(formats):
 def safe_filename(name):
     """A file name that survives Windows, macOS and Linux alike."""
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name or "book"))
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    return (cleaned or "book")[:120]
+    # Cut first: Windows cannot open a folder whose name ends in a space.
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")[:120].rstrip(" .")
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)",
+                    cleaned.split(".")[0].strip()):
+        cleaned = f"_{cleaned}"  # Windows device names
+    return cleaned or "book"
 
 
 # -- lexical matching (book-finder's ranking, without rapidfuzz) ----------
@@ -1067,8 +1072,10 @@ def download(item, out_dir, config=None, progress_cb=None, cancel_event=None):
     author = item.get("author") or item.get("artist") or ""
     stem = f"{item.get('title', 'book')} - {author}" if author else \
         str(item.get("title", "book"))
-    path = os.path.join(folder, safe_filename(stem) + extension)
-    partial = path + ".part"
+    stem = os.path.join(folder, safe_filename(stem))
+    path = stem + extension
+    # Its own name: two editions of one book can be on their way at once.
+    partial = f"{path}.{uuid.uuid4().hex}.part"
 
     try:
         response = _open_stream(url, item.get("source"), config)
@@ -1094,6 +1101,12 @@ def download(item, out_dir, config=None, progress_cb=None, cancel_event=None):
         finally:
             response.close()
         _verify(partial, extension, expected_size=content_length)
+        number = 1
+        while (os.path.exists(path)
+               and os.path.getsize(path) != os.path.getsize(partial)):
+            # Another edition with this title and author, not this one.
+            number += 1
+            path = f"{stem} ({number}){extension}"
         os.replace(partial, path)
     except BaseException:
         try:

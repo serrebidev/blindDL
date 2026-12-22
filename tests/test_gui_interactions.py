@@ -2,6 +2,7 @@
 # This file is part of blindDL.
 # SPDX-License-Identifier: MIT
 
+import contextlib
 import copy
 import ctypes
 from collections import deque
@@ -166,6 +167,9 @@ class _Queue:
         self.items = []
         self.calls = []
         self.folders = []
+
+    def single_save(self):
+        return contextlib.nullcontext()
 
     def add_ytdlp(self, url, title, audio_only=None, folder=""):
         self.calls.append(("ytdlp", url, title, audio_only))
@@ -489,7 +493,11 @@ class GuiInteractionTests(unittest.TestCase):
         # would otherwise be twenty-five tracks already chosen, where every
         # key except Escape downloads the lot.
         self.assertEqual(dialog.selected_items(), [])
-        self.assertFalse(dialog.download_btn.IsEnabled())
+        # Enter reaches the default button, which says nothing is ticked.
+        self.assertTrue(dialog.download_btn.IsEnabled())
+        with mock.patch.object(dialog, "EndModal") as end:
+            dialog.on_download(None)
+        end.assert_not_called()
 
         dialog.on_select_all(None)
         self.assertEqual(dialog.selected_items(), items)
@@ -1585,7 +1593,7 @@ class GuiInteractionTests(unittest.TestCase):
         thread.assert_not_called()
         holder._start_update_idle_timer.assert_called()
         self.assertEqual(holder.announce.call_count, 1)
-        self.assertIn("once the downloads finish",
+        self.assertIn("once downloads and playback finish",
                       holder.announce.call_args.args[0])
         # The package is still there, waiting for a quieter moment.
         self.assertIsNotNone(holder._pending_update)
@@ -1595,6 +1603,7 @@ class GuiInteractionTests(unittest.TestCase):
         holder = self._update_holder(
             _pending_update=(update, "package.exe"),
             queue=SimpleNamespace(counts=lambda: (0, 0, 5, 1)),
+            _in_use=lambda: False,
             _start_update_idle_timer=mock.Mock(),
             _stop_update_idle_timer=mock.Mock(),
             _install_update_worker=mock.Mock(),
@@ -2895,7 +2904,8 @@ class GuiInteractionTests(unittest.TestCase):
             config={"auto_clear_finished": False},
         )
         frame.queue.counts.return_value = frame._last_counts
-        item = SimpleNamespace(id="1", status=STATUS_DONE, title="Finished", seeding=False)
+        item = SimpleNamespace(id="1", status=STATUS_DONE, title="Finished", seeding=False,
+                               resumed_seed=False)
 
         frame.notebook.GetSelection.return_value = TAB_DOWNLOADS
         MainFrame._on_item_update(frame, item)
@@ -2923,7 +2933,7 @@ class GuiInteractionTests(unittest.TestCase):
             frame)
 
         MainFrame._on_item_update(
-            frame, SimpleNamespace(id="1", status=STATUS_DONE, title="Got it",
+            frame, SimpleNamespace(id="1", status=STATUS_DONE, title="Got it", resumed_seed=False,
                                    seeding=False))
         frame.queue.remove_completed.assert_called_once_with()
 
@@ -2931,7 +2941,7 @@ class GuiInteractionTests(unittest.TestCase):
         # failure: its error is only readable while the row is there.
         frame.queue.remove_completed.reset_mock()
         MainFrame._on_item_update(
-            frame, SimpleNamespace(id="1", status=STATUS_DONE, title="Seeding",
+            frame, SimpleNamespace(id="1", status=STATUS_DONE, title="Seeding", resumed_seed=False,
                                    seeding=True))
         MainFrame._on_item_update(
             frame, SimpleNamespace(id="1", status=STATUS_ERROR, title="Broke",
@@ -2965,7 +2975,7 @@ class GuiInteractionTests(unittest.TestCase):
                 IsRunning=lambda: True, Restart=mock.Mock())
             for number in range(12):
                 MainFrame._on_item_update(
-                    frame, SimpleNamespace(id="1", status=STATUS_DONE,
+                    frame, SimpleNamespace(id="1", status=STATUS_DONE, resumed_seed=False,
                                            title=f"Track {number}",
                                            seeding=False))
 

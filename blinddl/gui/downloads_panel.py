@@ -380,19 +380,22 @@ class DownloadsPanel(wx.Panel):
         control = control if control is not None else self.list
         items = [item for item in self._selected_items(control)
                  if item.status == STATUS_PAUSED]
-        count = sum(bool(self.frame.queue.resume(item.id)) for item in items)
+        with self.frame.queue.single_save():
+            count = sum(bool(self.frame.queue.resume(item.id)) for item in items)
         self.frame.announce(f"Resumed {count} download{'s' if count != 1 else ''}.")
 
     def on_pause(self, event, control=None):
         control = control if control is not None else self.list
         items = self._selected_items(control)
-        count = sum(bool(self.frame.queue.pause(item.id)) for item in items)
+        with self.frame.queue.single_save():
+            count = sum(bool(self.frame.queue.pause(item.id)) for item in items)
         self.frame.announce(f"Pausing {count} download{'s' if count != 1 else ''}.")
 
     def on_restart(self, event, control=None):
         control = control if control is not None else self.finished_list
         items = self._selected_items(control)
-        count = sum(bool(self.frame.queue.retry(item.id)) for item in items)
+        with self.frame.queue.single_save():
+            count = sum(bool(self.frame.queue.retry(item.id)) for item in items)
         self.frame.announce(f"Restarted {count} download{'s' if count != 1 else ''}.")
 
     def on_open(self, event, control=None):
@@ -422,7 +425,9 @@ class DownloadsPanel(wx.Panel):
                 "The selected downloads are still downloading or seeding; "
                 "cancel or stop them first.")
             return
-        count = sum(bool(self.frame.queue.remove(item.id)) for item in removable)
+        with self.frame.queue.single_save():
+            count = sum(bool(self.frame.queue.remove(item.id))
+                        for item in removable)
         self.refresh_all()
         self.frame.announce(f"Removed {count} download{'s' if count != 1 else ''}.")
 
@@ -451,8 +456,9 @@ class DownloadsPanel(wx.Panel):
         )
         if answer != wx.YES:
             return
-        count = sum(bool(self.frame.queue.remove(item.id, delete_data=True))
-                    for item in items)
+        with self.frame.queue.single_save():
+            count = sum(bool(self.frame.queue.remove(item.id, delete_data=True))
+                        for item in items)
         self.refresh_all()
         self.frame.announce(
             f"Deleted data for {count} download{'s' if count != 1 else ''}.")
@@ -491,8 +497,9 @@ class DownloadsPanel(wx.Panel):
         if not items:
             self.frame.announce("No selected downloads can be cancelled.")
             return
-        for item in items:
-            self.frame.queue.cancel(item.id)
+        with self.frame.queue.single_save():
+            for item in items:
+                self.frame.queue.cancel(item.id)
         if len(items) == 1:
             self.frame.announce(f"Cancelled: {items[0].title}")
         else:
@@ -505,12 +512,16 @@ class DownloadsPanel(wx.Panel):
         engine keeps sharing it until the ratio or time limit in Settings is
         reached. This is how that is called off early.
         """
-        active = {key for key, _title, _ratio, _rate in torrent_engine.seeding()}
+        active = {key: title for key, title, _ratio, _rate
+                  in torrent_engine.seeding()}
+        # A row that came as a .torrent file carries no hash of its own.
+        by_title = {title.casefold(): key for key, title in active.items()}
         keys = []
         for item in items:
             if item.kind != "torrent" or not isinstance(item.payload, dict):
                 continue
-            key = str(item.payload.get("infohash") or "").lower()
+            key = (str(item.payload.get("infohash") or "").lower()
+                   or by_title.get(item.title.casefold(), ""))
             if key in active:
                 keys.append((key, item.title))
         return keys

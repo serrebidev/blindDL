@@ -276,7 +276,8 @@ class ChatPanel(wx.Panel):
         self.room_combo.SetValue(room)
         self._show_rooms(soulseek_backend.rooms_snapshot())
         self.frame.announce(f"Joined Soulseek room {room}.")
-        self.message_text.SetFocus()
+        if self.IsShownOnScreen():
+            self.message_text.SetFocus()
 
     def on_leave(self, event=None):
         room = self.room_combo.GetValue().strip()
@@ -315,6 +316,7 @@ class ChatPanel(wx.Panel):
         if not room or not message:
             self.frame.announce("Select a room and enter a message.")
             return
+        self._sending = message
         self.send_button.Disable()
         threading.Thread(
             target=self._worker,
@@ -337,5 +339,8 @@ class ChatPanel(wx.Panel):
     def _sent(self, result):
         if self._alive:
             self.send_button.Enable()
-            self.message_text.Clear()
-            self.message_text.SetFocus()
+            if self.message_text.GetValue().strip() == self._sending:
+                self.message_text.Clear()
+            # Not from another tab the user has moved to meanwhile.
+            if self.IsShownOnScreen():
+                self.message_text.SetFocus()

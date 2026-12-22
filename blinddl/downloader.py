@@ -170,6 +170,9 @@ class DownloadItem:
         self.pause_event = threading.Event()
         self.pause_requested = False
         self._last_notify = 0.0
+        # Set on a row that only goes through the queue again so that its seed
+        # restarts: it finished in an earlier session and is not news.
+        self.resumed_seed = False
         # Transient result of the most recent attempt to add this item.  It is
         # intentionally not persisted; callers can use it to announce whether
         # a selection was queued, resumed, or was already present.
@@ -204,6 +207,8 @@ class DownloadQueue:
         self._save_lock = threading.Lock()
         self._batch_depth = 0
         self._batched_items = []
+        self._save_holds = 0
+        self._save_due = False
         self._known_statuses = {}
         # Download key -> the rows carrying it, so adding a row is a lookup
         # instead of a re-keying of everything already queued.
@@ -224,6 +229,7 @@ class DownloadQueue:
         self._load_state()
         with self._cond:
             self._rebuild_counts_locked()
+        torrent_engine.seed_ended = self.mark_torrent_stopped
         if start_workers:
             self.start()
 
@@ -535,6 +541,22 @@ class DownloadQueue:
                 self._save_state()
                 for item in items:
                     self._notify(item)
+
+    @contextmanager
+    def single_save(self):
+        """Write the queue file once for a command given to many rows."""
+        with self._cond:
+            self._save_holds += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._save_holds -= 1
+                due = self._save_due and not self._save_holds
+                if due:
+                    self._save_due = False
+            if due:
+                self._save_state()
 
     def add_ytdlp(self, url, title, audio_only=None, folder="",
                   format_id=""):
@@ -912,7 +934,8 @@ class DownloadQueue:
         try:
             payload_type, payload = cls._payload_record(item)
             record.update({"payload_type": payload_type, "payload": payload})
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RuntimeError) as exc:
+            # RuntimeError: a backend filled the payload in as it was read.
             record.update({
                 "payload_type": "unavailable",
                 "payload": None,
@@ -972,6 +995,7 @@ class DownloadQueue:
                 and resume_seeds:
             item.status = STATUS_QUEUED
             item.percent = 100.0
+            item.resumed_seed = True
         elif status in FINISHED_STATUSES:
             item.status = status
         else:
@@ -1010,6 +1034,10 @@ class DownloadQueue:
     def _save_state(self, force=False):
         if not self._state_path or (self._shutting_down and not force):
             return
+        with self._cond:
+            if self._save_holds and not force:
+                self._save_due = True
+                return
         # Snapshot and write under the save lock together: a snapshot taken
         # before waiting for the lock could be written after a newer one
         # and silently roll the saved queue back. The temporary name is
@@ -1051,8 +1079,9 @@ class DownloadQueue:
             item._last_notify = now
         with self._cond:
             self._record_status_locked(item)
-            wanted = self._wants_awake_hold()
-        self._set_awake_hold(wanted)
+            # Under the lock, so two workers cannot apply their answers in
+            # the wrong order and leave the computer held awake.
+            self._set_awake_hold(self._wants_awake_hold())
         if self.notify is not None:
             self.notify(item)
 
@@ -1397,7 +1426,8 @@ class DownloadQueue:
             try:
                 result = soulseek_backend.download(
                     item.payload, self.config, progress_cb=progress,
-                    cancel_event=item.cancel_event)
+                    cancel_event=item.cancel_event,
+                    keep_partial_event=item.pause_event)
                 return result
             except soulseek_backend.SoulseekSettingsChanged:
                 if item.cancel_event.is_set():

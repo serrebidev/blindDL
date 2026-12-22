@@ -234,12 +234,20 @@ def resolve_full_playback(item, audio_only, config):
     Preview deliberately gives Deezer results their 30-second clip. Full
     playback skips that and plays the whole recording: Deezer's own stream
     decrypted with the configured ARL cookie, or a YouTube match when
-    there is no ARL. Every other kind already previews from a full stream,
-    so it resolves the same way a preview would.
+    there is no ARL. Apple Music publishes nothing but clips, so its songs
+    are matched on YouTube as well. Every other kind already previews from a
+    full stream, so it resolves the same way a preview would.
     """
     title = str(item.get("title") or "Playback")
     if deezer_track_url(item) is not None:
         return _deezer_stream(item, title, config, full=True), title
+    if item.get("kind") == "applemusic":
+        # Apple publishes a clip only; the whole song needs a sign-in no
+        # player here can carry.
+        try:
+            return _youtube_stream_for(item, title, config), title
+        except Exception:  # noqa: BLE001 - a clip is better than nothing
+            pass
     return resolve_search_result(item, audio_only, config)
 
 

@@ -170,6 +170,9 @@ class BrowserCookiesTests(unittest.TestCase):
 
     def test_export_elevates_for_app_bound_browsers(self):
         candidate = ("Brave Beta", "brave", "/x/Default", "/x")
+        # The readable rows carry no media-user-token, so the plain read is
+        # tried first and only then does the app-bound browser elevate.
+        jar = _FakeJar(_cookie("SID", ".brave.com"))
         with (
             mock.patch.object(
                 browser_cookies,
@@ -178,7 +181,7 @@ class BrowserCookiesTests(unittest.TestCase):
             ),
             mock.patch.object(browser_cookies, "_uses_app_bound", return_value=True),
             mock.patch.object(
-                browser_cookies, "extract_cookies_from_browser"
+                browser_cookies, "extract_cookies_from_browser", return_value=jar
             ) as extract,
             mock.patch.object(
                 browser_cookies, "_elevate", return_value="Brave Beta"
@@ -186,7 +189,7 @@ class BrowserCookiesTests(unittest.TestCase):
         ):
             label = browser_cookies.export_apple_music_cookies("/out.txt")
 
-        extract.assert_not_called()
+        extract.assert_called_once()
         elevate.assert_called_once()
         args, kwargs = elevate.call_args
         self.assertEqual(args[0], [("Brave Beta", "/x", "/x/Default")])
@@ -194,11 +197,36 @@ class BrowserCookiesTests(unittest.TestCase):
         self.assertEqual(kwargs, {})
         self.assertEqual(label, "Brave Beta")
 
+    def test_app_bound_v10_cookies_avoid_elevation(self):
+        # An app-bound browser whose v10 rows already carry the token is used
+        # as it is: no UAC prompt where the plain read suffices.
+        jar = _FakeJar(_cookie("media-user-token", ".music.apple.com"))
+        saved = {}
+        jar.save = lambda path: saved.setdefault("path", path)
+        with (
+            mock.patch.object(
+                browser_cookies,
+                "candidate_browsers",
+                return_value=[("Brave", "brave", "/x/Default", "/x")],
+            ),
+            mock.patch.object(browser_cookies, "_uses_app_bound", return_value=True),
+            mock.patch.object(
+                browser_cookies, "extract_cookies_from_browser", return_value=jar
+            ),
+            mock.patch.object(browser_cookies, "_elevate") as elevate,
+        ):
+            label = browser_cookies.export_apple_music_cookies("/out.txt")
+
+        elevate.assert_not_called()
+        self.assertEqual(label, "Brave")
+        self.assertEqual(saved["path"], "/out.txt")
+
     def test_export_reports_app_bound_failure(self):
         def fake_elevate(candidates, dest_path, require, errors):
             errors.append("Brave Beta: no media-user-token cookie")
             return None
 
+        jar = _FakeJar(_cookie("SID", ".brave.com"))
         with (
             mock.patch.object(
                 browser_cookies,
@@ -206,6 +234,9 @@ class BrowserCookiesTests(unittest.TestCase):
                 return_value=[("Brave Beta", "brave", "/x/Default", "/x")],
             ),
             mock.patch.object(browser_cookies, "_uses_app_bound", return_value=True),
+            mock.patch.object(
+                browser_cookies, "extract_cookies_from_browser", return_value=jar
+            ),
             mock.patch.object(browser_cookies, "_elevate", side_effect=fake_elevate),
         ):
             with self.assertRaises(browser_cookies.CookieExportError) as ctx:

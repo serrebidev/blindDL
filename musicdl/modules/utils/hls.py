@@ -116,12 +116,15 @@ class HLSDownloader:
     def download(self, m3u8_url: str, output_path: Optional[str] = None, quality: Union[str, int, Callable[[List[VariantInfo]], int]] = "best", keep_temp: bool = False, remux: bool = True, output_format: str = "auto", progress: Progress = None, progress_id: int = 0) -> DownloadReport:
         media_playlist, selected_variant = self.resolvemediaplaylist(self.loadm3u8(m3u8_url), m3u8_url, quality)
         if not (segments := self.buildsegmentplan(media_playlist)): raise ValueError("Playlist has no downloadable segments.")
-        segment_dir = os.path.join((temp_dir := tempfile.mkdtemp(prefix="musicdl_hls_", dir=self.output_dir)), "segments"); IOUtils.touchdir(segment_dir, exist_ok=True)
-        segment_paths = self.downloadsegments(segments, segment_dir, progress, progress_id); source_extension = self.guesssourceextension(segments, selected_variant)
-        self.mergesegments(segments, segment_paths, (merged_path := os.path.join(temp_dir, f"merged{source_extension}")))
-        final_path, used_ffmpeg, final_extension = self.finalizeoutput(merged_path=merged_path, segments=segments, selected_variant=selected_variant, requested_output_path=output_path, output_format=output_format, remux=remux)
-        temp_dir_for_report = temp_dir if keep_temp else ""; (None if keep_temp else shutil.rmtree(temp_dir, ignore_errors=True))
-        return DownloadReport(playlist_url=m3u8_url, media_playlist_url=getattr(media_playlist, "_source_uri", None) or m3u8_url, segment_count=len(segments), temp_dir=temp_dir_for_report, merged_path=merged_path if keep_temp else "", final_path=final_path, source_extension=source_extension, final_extension=final_extension, used_ffmpeg=used_ffmpeg, selected_variant=selected_variant)
+        temp_dir = tempfile.mkdtemp(prefix="musicdl_hls_", dir=self.output_dir)
+        try:
+            segment_dir = os.path.join(temp_dir, "segments"); IOUtils.touchdir(segment_dir, exist_ok=True)
+            segment_paths = self.downloadsegments(segments, segment_dir, progress, progress_id); source_extension = self.guesssourceextension(segments, selected_variant)
+            self.mergesegments(segments, segment_paths, (merged_path := os.path.join(temp_dir, f"merged{source_extension}")))
+            final_path, used_ffmpeg, final_extension = self.finalizeoutput(merged_path=merged_path, segments=segments, selected_variant=selected_variant, requested_output_path=output_path, output_format=output_format, remux=remux)
+            temp_dir_for_report = temp_dir if keep_temp else ""; (None if keep_temp else shutil.rmtree(temp_dir, ignore_errors=True))
+            return DownloadReport(playlist_url=m3u8_url, media_playlist_url=getattr(media_playlist, "_source_uri", None) or m3u8_url, segment_count=len(segments), temp_dir=temp_dir_for_report, merged_path=merged_path if keep_temp else "", final_path=final_path, source_extension=source_extension, final_extension=final_extension, used_ffmpeg=used_ffmpeg, selected_variant=selected_variant)
+        except BaseException: shutil.rmtree(temp_dir, ignore_errors=True); raise # blindDL: no scratch folder left among the music
     '''loadm3u8'''
     def loadm3u8(self, url: str) -> m3u8.M3U8:
         setattr((playlist := m3u8.loads(self.gettext(url), uri=url)), "_source_uri", url)
@@ -269,9 +272,12 @@ class HLSDownloader:
     '''fetchbytes'''
     def fetchbytes(self, url: str, byterange: Optional[str]) -> bytes:
         headers: Dict[str, str] = {} if not byterange else (lambda t: {"Range": f"bytes={t[1]}-{t[1] + t[0] - 1}"})(self.parsebyterange(byterange))
-        resp = self.request(url, headers=headers, stream=True)
-        try: return b"".join(chunk for chunk in resp.iter_content(chunk_size=self.chunk_size) if chunk)
-        finally: resp.close()
+        for attempt in range(3): # blindDL: request() retries the headers only, a body can break off too
+            resp = self.request(url, headers=headers, stream=True)
+            try: return b"".join(chunk for chunk in resp.iter_content(chunk_size=self.chunk_size) if chunk)
+            except requests.RequestException:
+                if attempt == 2: raise
+            finally: resp.close()
     '''getkeybytes'''
     def getkeybytes(self, key_uri: str) -> bytes:
         if key_uri.startswith("data:"): return (base64.b64decode(key_uri.split("base64,", 1)[1]) if "base64," in key_uri else key_uri.split(",", 1)[1].encode("utf-8", errors="ignore") if "," in key_uri else (_ for _ in ()).throw(ValueError("Unsupported data: key URI")))

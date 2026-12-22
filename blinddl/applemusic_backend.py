@@ -351,12 +351,13 @@ def _larger_artwork(artwork_url):
     return artwork_url.replace("100x100bb", "600x600bb")
 
 
-def _lookup(media_id, entity="song"):
+def _lookup(media_id, entity="song", country="us"):
     """One iTunes lookup call; returns the results list or []."""
     try:
         response = requests.get(
             _ITUNES_LOOKUP_URL,
-            params={"id": media_id, "entity": entity, "limit": 200},
+            params={"id": media_id, "entity": entity, "limit": 200,
+                    "country": country or "us"},
             timeout=30,
         )
         response.raise_for_status()
@@ -366,9 +367,9 @@ def _lookup(media_id, entity="song"):
     return results or []
 
 
-def _lookup_song_item(media_id, url):
+def _lookup_song_item(media_id, url, country="us"):
     """Resolve a single song's metadata through the iTunes lookup API."""
-    results = _lookup(media_id, entity="song")
+    results = _lookup(media_id, entity="song", country=country)
     track = next(
         (result for result in results
          if str(result.get("trackId")) == str(media_id)),
@@ -387,7 +388,7 @@ def _collection_items(info, url):
     back to an empty list when the link cannot be resolved, and the caller
     then returns a single placeholder item.
     """
-    items, _title = album_items(info["media_id"])
+    items, _title = album_items(info["media_id"], info["storefront"])
     return items
 
 
@@ -399,7 +400,7 @@ def _collection_items(info, url):
 # tab's "Show album tracks" and "Show artist's releases" do.
 
 
-def album_items(album_id):
+def album_items(album_id, country="us"):
     """(track rows, album title) for one Apple Music album id.
 
     iTunes' lookup answers an album with the release itself and then one
@@ -410,7 +411,7 @@ def album_items(album_id):
     album_id = str(album_id or "").strip()
     if not album_id:
         raise RuntimeError("No Apple Music album id on that result.")
-    results = _lookup(album_id, entity="song")
+    results = _lookup(album_id, entity="song", country=country)
     if len(results) < 2:
         return [], ""
     collection = results[0]
@@ -487,7 +488,8 @@ def extract_flat(url, config=None):
             "blindDL supports Apple Music songs, albums, and playlists only.")
     if media_type == "song" or info.get("sub_id"):
         media_id = info["sub_id"] or info["media_id"]
-        item = _lookup_song_item(media_id, url) or _placeholder_item(url, "song")
+        item = _lookup_song_item(
+            media_id, url, info["storefront"]) or _placeholder_item(url, "song")
         return [item], item["title"]
     items = _collection_items(info, url)
     if not items:
@@ -749,6 +751,11 @@ def _run_ffmpeg(command, what):
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{what} timed out.") from None
     if completed.returncode != 0:
+        # The output comes last; half of one must not pass for a song.
+        try:
+            os.remove(command[-1])
+        except OSError:
+            pass
         detail = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(f"{what}: {detail[-400:]}")
 

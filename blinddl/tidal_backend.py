@@ -16,6 +16,7 @@ every failure raises, so the caller keeps its YouTube fallback.
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -174,12 +175,16 @@ def _ffmpeg_copy(source, dest, duration_s, progress_cb, cancel_event):
                "-f", "flac", "-progress", "pipe:1", "-nostats", dest]
     try:
         process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            command, stdout=subprocess.PIPE,
+            # One pipe for both: ffmpeg stops dead once a second one that
+            # nobody is reading has filled up with warnings.
+            stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except FileNotFoundError:
         raise RuntimeError("ffmpeg was not found.") from None
     total_us = max(1, int(duration_s or 0)) * 1_000_000
+    error = ""
     for line in process.stdout:
         if cancel_event is not None and cancel_event.is_set():
             process.kill()
@@ -188,7 +193,8 @@ def _ffmpeg_copy(source, dest, duration_s, progress_cb, cancel_event):
         key, _sep, value = line.strip().partition("=")
         if key == "out_time_us" and value.isdigit() and progress_cb:
             progress_cb(min(int(value), total_us), total_us)
-    error = process.stderr.read()
+        elif not re.fullmatch(r"\w+=\s*\S*\s*", line):
+            error = (error + line)[-300:]
     if process.wait() != 0:
         raise RuntimeError(f"ffmpeg could not save the TIDAL FLAC: "
                            f"{error.strip()[-300:]}")

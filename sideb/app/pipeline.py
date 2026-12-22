@@ -210,6 +210,8 @@ class Pipeline:
 
                     # Track failed — determine if rate-limited and apply adaptive backoff
                     self._consec_failures += 1
+                    if attempt > retries:
+                        break  # nothing follows, so there is nothing to wait for
                     rate_limited = self._is_rate_limited(result.error or "")
                     if rate_limited:
                         # Signal all workers to pause via global cooldown
@@ -410,7 +412,18 @@ class Pipeline:
         return self._settings.output_dir / "singles"
 
     def _single_path(self, artist_dir: str, safe_title: str, ext: str) -> Path:
-        return self._single_base(artist_dir) / f"{safe_title}{ext}"
+        base = self._single_base(artist_dir)
+        return base / f"{self._shared_name(base, artist_dir, safe_title)}{ext}"
+
+    def _shared_name(self, base: Path, artist_dir: str, name: str) -> str:
+        """Name the artist too in the folder every artist's singles share.
+
+        Two artists' singles of one title and year would otherwise be one
+        file, the second written over the first.
+        """
+        if base != self._settings.output_dir / "singles":
+            return name
+        return sanitize_filename(f"{artist_dir} - {name}")
 
 
     @staticmethod
@@ -472,7 +485,8 @@ class Pipeline:
                 base = self._settings.output_dir / "artists" / artist_dir / "singles"
             else:
                 base = self._single_base(artist_dir)
-            return base / f"{self._single_name(track, safe_title)}{ext}"
+            name = self._shared_name(base, artist_dir, self._single_name(track, safe_title))
+            return base / f"{name}{ext}"
 
         if album_type == "ep":
             subdir = "eps"

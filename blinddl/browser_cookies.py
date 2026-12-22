@@ -330,30 +330,42 @@ def export_cookies(dest_path, preferred=None, needs=None, why=None, require=None
     note recorded when a jar fails ``needs``. ``require`` is an optional
     ``(name, domain_suffixes)`` pair handed to the app-bound helper so it can
     skip browsers that decrypt but lack the cookie. With ``elevate=False``,
-    app-bound (Chromium v20) browsers are skipped rather than triggering the
-    UAC helper -- used for the silent automatic fallback, where a prompt must
+    an app-bound browser's readable (v10) cookies are still used when they
+    suffice, but its v20 rows are skipped rather than triggering the UAC
+    helper -- used for the silent automatic fallback, where a prompt must
     not appear out of nowhere. Raises :class:`CookieExportError` with a
     per-browser ``errors`` list when none works.
     """
     errors = []
     app_bound = []
+
+    def defer(label, user_data_dir, profile, app_bound_here, note):
+        # An app-bound browser may still hold the cookie in a v20 row only
+        # the elevated helper can read; queue it rather than give up on it.
+        if app_bound_here and elevate:
+            app_bound.append((label, user_data_dir, profile))
+        elif app_bound_here:
+            errors.append(f"{label}: app-bound cookies need elevation")
+        else:
+            errors.append(note)
+
     for label, browser_name, profile, user_data_dir in candidate_browsers(preferred):
-        if _uses_app_bound(browser_name, profile, user_data_dir):
-            if elevate:
-                app_bound.append((label, user_data_dir, profile))
-            else:
-                errors.append(f"{label}: app-bound cookies need elevation")
-            continue
+        app_bound_here = _uses_app_bound(browser_name, profile, user_data_dir)
         try:
+            # Read the readable (v10) cookies even from an app-bound browser:
+            # when they already carry what is needed, no UAC prompt is raised.
             jar = extract_cookies_from_browser(browser_name, profile)
         except Exception as exc:  # noqa: BLE001 - report per browser, keep going
-            errors.append(f"{label}: {_explain(exc)}")
+            defer(label, user_data_dir, profile, app_bound_here,
+                  f"{label}: {_explain(exc)}")
             continue
         if needs is not None and not needs(jar):
-            errors.append(f"{label}: {why or 'missing the required cookie'}")
+            defer(label, user_data_dir, profile, app_bound_here,
+                  f"{label}: {why or 'missing the required cookie'}")
             continue
         if not list(jar):
-            errors.append(f"{label}: no cookies found")
+            defer(label, user_data_dir, profile, app_bound_here,
+                  f"{label}: no cookies found")
             continue
         jar.save(dest_path)
         return label
@@ -391,20 +403,28 @@ def extract_cookie_value(name, domains, preferred=None):
     errors = []
     app_bound = []
     for label, browser_name, profile, user_data_dir in candidate_browsers(preferred):
-        if _uses_app_bound(browser_name, profile, user_data_dir):
-            app_bound.append((label, user_data_dir, profile))
-            continue
+        app_bound_here = _uses_app_bound(browser_name, profile, user_data_dir)
         try:
+            # Even an app-bound browser's v10 rows are read first, so a token
+            # stored unencrypted is found without a UAC prompt.
             jar = extract_cookies_from_browser(browser_name, profile)
         except Exception as exc:  # noqa: BLE001 - report per browser, keep going
-            errors.append(f"{label}: {_explain(exc)}")
+            if app_bound_here:
+                app_bound.append((label, user_data_dir, profile))
+            else:
+                errors.append(f"{label}: {_explain(exc)}")
             continue
         for cookie in jar:
             if cookie.name == name and any(
                 cookie.domain.endswith(domain) for domain in domains
             ):
                 return cookie.value, label
-        errors.append(f"{label}: no {name} cookie for {', '.join(domains)}")
+        # The token may be a v20 row the plain read dropped; let the elevated
+        # helper try this browser before giving up on it.
+        if app_bound_here:
+            app_bound.append((label, user_data_dir, profile))
+        else:
+            errors.append(f"{label}: no {name} cookie for {', '.join(domains)}")
 
     if app_bound:
         value, label = _extract_app_bound_value(app_bound, name, domains, errors)

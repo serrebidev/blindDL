@@ -150,6 +150,27 @@ def prepare_certificates() -> None:
     os.environ["SSL_CERT_FILE"] = bundle
 
 
+def hide_child_consoles() -> None:
+    """Keep the console tools blindDL runs from opening windows of their own.
+
+    The Windows build has no console, so Windows gives every ffmpeg, node or
+    ffprobe it starts a new one: a window that takes the focus, and the screen
+    reader with it, for as long as the tool runs. blindDL's own calls ask for
+    none, the bundled Side B and musicdl do not.
+    """
+    if sys.platform != "win32" or hasattr(subprocess.Popen, "_blinddl_original"):
+        return
+    original = subprocess.Popen.__init__
+
+    def start(self, *args, **kwargs):
+        if not kwargs.get("creationflags") and kwargs.get("startupinfo") is None:
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        original(self, *args, **kwargs)
+
+    subprocess.Popen._blinddl_original = original  # type: ignore[attr-defined]
+    subprocess.Popen.__init__ = start  # type: ignore[method-assign]
+
+
 def _open(path: str) -> None:
     if sys.platform == "win32":
         os.startfile(path)  # type: ignore[attr-defined]

@@ -179,6 +179,13 @@ def _settings(config, out_dir=None):
         # sideb defaults this to ./cookies.txt and would point yt-dlp at a
         # file that is not there.
         cookies_file=None,
+        # Every track here was asked for by name, instrumentals included.
+        skip_instrumental=False,
+        # The defaults suit a whole discography left running. One queued
+        # track that YouTube refuses must not hold up the rest for half an
+        # hour, and one that is an hour long needs more than two minutes.
+        download_retries=1,
+        track_timeout=1800,
     )
 
 
@@ -234,17 +241,20 @@ def search(query, config, order=None):
     Side B's metadata search exposes only best match, so ``order`` is accepted
     for the common search contract and intentionally does not alter the query.
     """
-    with _locked_home():
-        from sideb.providers.metadata.deezer import DeezerMetadata
+    # Not under the home lock: a search touches no files, and a download holds
+    # that lock for as long as it runs.
+    from sideb.config.settings import Settings
+    from sideb.providers.metadata.deezer import DeezerMetadata
 
-        async def _run():
-            provider = DeezerMetadata(user_agent=_settings(config).user_agent)
-            try:
-                return await provider.search(query)
-            finally:
-                await provider.aclose()
+    async def _run():
+        provider = DeezerMetadata(
+            user_agent=Settings.model_fields["user_agent"].default)
+        try:
+            return await provider.search(query)
+        finally:
+            await provider.aclose()
 
-        return [_track_to_item(t) for t in asyncio.run(_run())]
+    return [_track_to_item(t) for t in asyncio.run(_run())]
 
 
 def download(url, out_dir, config, event_cb=None):

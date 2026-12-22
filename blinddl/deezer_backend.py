@@ -1201,6 +1201,8 @@ def playback_file(url, config, cancel_event=None):
             chosen = requested_format
             break
     if not candidates:
+        # The licence token of a long-running session may have run out.
+        _evict_session(arl, session)
         raise RuntimeError(
             "Deezer would not serve a playable stream for this track.")
 
@@ -1282,6 +1284,8 @@ def download(url, out_dir, config, progress_cb=None, cancel_event=None,
     if not candidates:
         candidates = fallback_candidates
     if not candidates:
+        # The licence token of a long-running session may have run out.
+        _evict_session(arl, session)
         suffix = f" Deezer reported: {details}" if details else ""
         raise DeezerQualityError(
             f"This Deezer account cannot serve "

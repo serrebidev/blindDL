@@ -727,11 +727,13 @@ class TorrentEngine:
             statuses = self._seed_statuses()
         now = time.time()
         for torrent, status in statuses:
-            if ratio_limit > 0 and _ratio(status) >= ratio_limit:
-                self._remove_now(torrent)
-            elif (minute_limit > 0 and
+            if not (ratio_limit > 0 and _ratio(status) >= ratio_limit
+                    or minute_limit > 0 and
                     now - torrent.finished_at >= minute_limit * 60):
-                self._remove_now(torrent)
+                continue
+            self._remove_now(torrent)
+            if seed_ended is not None:
+                seed_ended(torrent.key, torrent.title)
 
     def set_seed_limits(self, config):
         """Copy the seeding limits in, so the upkeep thread holds no config."""
@@ -861,6 +863,9 @@ def _status_paused(status, lt):
 
 _engine_lock = threading.Lock()
 _engine = None
+# Called with (key, title) when a seed meets its limit, so the download queue
+# stops treating that row as busy.
+seed_ended = None
 
 
 def engine(config):

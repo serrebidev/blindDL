@@ -156,7 +156,8 @@ class DownloadPersistenceTests(unittest.TestCase):
             soulseek_backend.SoulseekTransientError("File read error."),
         ]
 
-        def download(payload, config, progress_cb=None, cancel_event=None):
+        def download(payload, config, progress_cb=None, cancel_event=None,
+                     keep_partial_event=None):
             calls.append(payload)
             if outcomes:
                 raise outcomes.pop(0)

@@ -280,6 +280,7 @@ class BaseMusicClient():
     '''get'''
     def get(self, url, **kwargs):
         if 'cookies' not in kwargs: kwargs['cookies'] = self.default_cookies
+        kwargs.setdefault('timeout', (15, 60)) # blindDL: a silent server must not hold a download for ever
         if 'impersonate' not in kwargs and self.enable_curl_cffi: kwargs['impersonate'] = random.choice(self.cc_impersonates)
         for _ in range(self.max_retries):
             if not self.maintain_session: self._initsession(); self.random_update_ua and self.session.headers.update({'User-Agent': UserAgent().random})
@@ -291,6 +292,7 @@ class BaseMusicClient():
     '''post'''
     def post(self, url, **kwargs):
         if 'cookies' not in kwargs: kwargs['cookies'] = self.default_cookies
+        kwargs.setdefault('timeout', (15, 60)) # blindDL: a silent server must not hold a download for ever
         if 'impersonate' not in kwargs and self.enable_curl_cffi: kwargs['impersonate'] = random.choice(self.cc_impersonates)
         for _ in range(self.max_retries):
             if not self.maintain_session: self._initsession(); self.random_update_ua and self.session.headers.update({'User-Agent': UserAgent().random})

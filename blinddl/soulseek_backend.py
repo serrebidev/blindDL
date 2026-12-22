@@ -1265,7 +1265,7 @@ class _Service:
         try:
             with open(self._history_path, encoding="utf-8") as handle:
                 document = json.load(handle)
-        except (FileNotFoundError, OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             return
         if not isinstance(document, dict):
             return
@@ -1584,6 +1584,17 @@ class _Service:
             coroutine.close()
             raise
 
+    def _call(self, coroutine, timeout):
+        """Run one request to its answer, or say that none came in time."""
+        future = self._submit(coroutine)
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError as exc:
+            # Raised by this wait and by aioslsk's own, both without a word.
+            # Not cancelled: a sign-in cut short would leave its ports open,
+            # and one that is only slow still connects.
+            raise SoulseekError("Soulseek did not answer in time.") from exc
+
     async def _keep_session(self):
         """Sign back in while nobody is asking Soulseek for anything.
 
@@ -1726,7 +1737,7 @@ class _Service:
 
     def configure(self, config, timeout: float = 30.0):
         snapshot = _config_snapshot(config)
-        return self._submit(self._configure(snapshot)).result(timeout=timeout)
+        return self._call(self._configure(snapshot), timeout)
 
     async def _refresh_rooms(self, snapshot):
         client = await self._configure(snapshot)
@@ -1738,7 +1749,7 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(self._refresh_rooms(snapshot)).result(timeout=timeout)
+        return self._call(self._refresh_rooms(snapshot), timeout)
 
     async def _join_room(self, snapshot, room, private):
         client = await self._configure(snapshot)
@@ -1755,9 +1766,7 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(self._join_room(snapshot, room, private)).result(
-            timeout=timeout
-        )
+        return self._call(self._join_room(snapshot, room, private), timeout)
 
     async def _leave_room(self, snapshot, room):
         client = await self._configure(snapshot)
@@ -1772,7 +1781,7 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(self._leave_room(snapshot, room)).result(timeout=timeout)
+        return self._call(self._leave_room(snapshot, room), timeout)
 
     async def _send_room_message(self, snapshot, room, message):
         client = await self._configure(snapshot)
@@ -1788,9 +1797,7 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        self._submit(self._send_room_message(snapshot, room, message)).result(
-            timeout=timeout
-        )
+        self._call(self._send_room_message(snapshot, room, message), timeout)
 
     async def _send_private_message(self, snapshot, username, message):
         client = await self._configure(snapshot)
@@ -1814,12 +1821,14 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(
-            self._send_private_message(snapshot, username, message)
-        ).result(timeout=timeout)
+        return self._call(
+            self._send_private_message(snapshot, username, message), timeout
+        )
 
     async def _change_friend(self, snapshot, username, add):
         client = await self._configure(snapshot)
+        # The client's set holds the free-slot users as well, and a friend can
+        # be one of those too: only the saved list tells which are both.
         priority_names = {
             value.casefold() for value in snapshot.get("priority_users", [])
         }
@@ -1827,6 +1836,10 @@ class _Service:
             value
             for value in client.settings.users.friends
             if value.casefold() not in priority_names
+        } | {
+            value
+            for value in snapshot["friends"]
+            if value.casefold() in priority_names
         }
         if add:
             friends.add(username)
@@ -1868,9 +1881,9 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(
-            self._change_priority(snapshot, username, add)
-        ).result(timeout=timeout)
+        return self._call(
+            self._change_priority(snapshot, username, add), timeout
+        )
 
     @staticmethod
     def _file_item(username, directory, file_data, locked=False):
@@ -1925,9 +1938,7 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(self._browse_user(snapshot, username)).result(
-            timeout=timeout
-        )
+        return self._call(self._browse_user(snapshot, username), timeout)
 
     async def _browse_directory(self, snapshot, username, directory):
         client = await self._configure(snapshot)
@@ -1956,9 +1967,9 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(
-            self._browse_directory(snapshot, username, directory)
-        ).result(timeout=timeout)
+        return self._call(
+            self._browse_directory(snapshot, username, directory), timeout
+        )
 
     async def _user_profile(self, snapshot, username):
         client = await self._configure(snapshot)
@@ -1990,9 +2001,7 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(self._user_profile(snapshot, username)).result(
-            timeout=timeout
-        )
+        return self._call(self._user_profile(snapshot, username), timeout)
 
     def change_friend(self, username, config, add, timeout: float = 30.0):
         username = str(username or "").strip()
@@ -2001,9 +2010,7 @@ class _Service:
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
-        return self._submit(self._change_friend(snapshot, username, add)).result(
-            timeout=timeout
-        )
+        return self._call(self._change_friend(snapshot, username, add), timeout)
 
     async def _stop_upload(self, key):
         client = self._client
@@ -2024,7 +2031,7 @@ class _Service:
         return True
 
     def stop_upload(self, key, timeout: float = 30.0):
-        return self._submit(self._stop_upload(str(key))).result(timeout=timeout)
+        return self._call(self._stop_upload(str(key)), timeout)
 
     def _find_upload(self, key):
         client = self._client
@@ -2045,7 +2052,7 @@ class _Service:
         return True
 
     def pause_upload(self, key, timeout: float = 30.0):
-        return self._submit(self._pause_upload(str(key))).result(timeout=timeout)
+        return self._call(self._pause_upload(str(key)), timeout)
 
     async def _resume_upload(self, key):
         client, transfer = self._find_upload(key)
@@ -2056,7 +2063,7 @@ class _Service:
         return bool(changed)
 
     def resume_upload(self, key, timeout: float = 30.0):
-        return self._submit(self._resume_upload(str(key))).result(timeout=timeout)
+        return self._call(self._resume_upload(str(key)), timeout)
 
     async def _remove_upload(self, key, delete_data=False):
         client, transfer = self._find_upload(key)
@@ -2073,9 +2080,9 @@ class _Service:
         return True
 
     def remove_upload(self, key, delete_data=False, timeout: float = 30.0):
-        return self._submit(
-            self._remove_upload(str(key), delete_data=delete_data)
-        ).result(timeout=timeout)
+        return self._call(
+            self._remove_upload(str(key), delete_data=delete_data), timeout
+        )
 
     async def _search(self, snapshot, query, media_kind, timeout_s, stop_event=None,
                       on_batch=None):
@@ -2193,7 +2200,8 @@ class _Service:
             self._search(snapshot, query, media_kind, timeout_s, stop_event)
         ).result(timeout=wait)
 
-    async def _download(self, snapshot, item, progress_cb, cancel_event):
+    async def _download(self, snapshot, item, progress_cb, cancel_event,
+                        keep_partial_event=None):
         client = await self._configure(snapshot)
         transfer = await client.transfers.download(
             str(item["username"]), str(item["remote_path"])
@@ -2226,7 +2234,11 @@ class _Service:
                 raise SoulseekSettingsChanged(SETTINGS_CHANGED_MESSAGE)
             if cancel_event is not None and cancel_event.is_set():
                 try:
-                    await client.transfers.abort(transfer)
+                    # Aborting deletes what has arrived; pausing keeps it.
+                    if keep_partial_event is not None and keep_partial_event.is_set():
+                        await client.transfers.pause(transfer)
+                    else:
+                        await client.transfers.abort(transfer)
                 finally:
                     raise SoulseekDownloadCancelled()
 
@@ -2291,12 +2303,14 @@ class _Service:
                     )
             await asyncio.sleep(0.25)
 
-    def download(self, item, config, progress_cb=None, cancel_event=None):
+    def download(self, item, config, progress_cb=None, cancel_event=None,
+                 keep_partial_event=None):
         snapshot = _config_snapshot(config)
         if not snapshot["enabled"]:
             raise SoulseekError("Soulseek is disabled in Settings.")
         return self._submit(
-            self._download(snapshot, item, progress_cb, cancel_event)
+            self._download(snapshot, item, progress_cb, cancel_event,
+                           keep_partial_event)
         ).result()
 
     async def _delayed_rescan(self):
@@ -2355,8 +2369,10 @@ def search(query, config, media_kind, timeout_s, stop_event=None, on_batch=None)
     )
 
 
-def download(item, config, progress_cb: Callable | None = None, cancel_event=None):
-    return _SERVICE.download(item, config, progress_cb, cancel_event)
+def download(item, config, progress_cb: Callable | None = None, cancel_event=None,
+             keep_partial_event=None):
+    return _SERVICE.download(item, config, progress_cb, cancel_event,
+                             keep_partial_event)
 
 
 def resolve_uri(uri, config):

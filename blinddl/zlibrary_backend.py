@@ -112,6 +112,10 @@ def _eapi(method, path, session=None, data=None, timeout=HTTP_TIMEOUT_S,
         except Exception as exc:  # noqa: BLE001 - try the next domain
             last_error = exc
             continue
+        if response.status_code >= 500:
+            # Up, but not working: another domain may be.
+            last_error = f"{domain} answered {response.status_code}"
+            continue
         _working_domain = domain
         return response, domain
     raise ZLibraryError(f"No Z-Library domain answered: {last_error}")

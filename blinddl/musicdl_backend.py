@@ -632,6 +632,9 @@ def download(song_info, out_dir, online_lookup=True):
     client = clients.get(song_info.source)
     if client is None:
         raise RuntimeError(f"Source not available: {song_info.source}")
+    # Chosen to be a name nothing else has, so what is there after a failure
+    # is this download's own remains.
+    save_path = song_info.save_path
     downloaded = client.download([song_info])
     # musicdl drops its bookkeeping next to the audio; the user's music
     # folder should hold music.
@@ -640,6 +643,10 @@ def download(song_info, out_dir, online_lookup=True):
     except OSError:
         pass
     if not downloaded:
+        try:
+            os.remove(save_path)
+        except (OSError, TypeError):
+            pass
         raise RuntimeError(f"musicdl could not download: {song_info.song_name}")
     for done in downloaded:
         music_tags.tag_download(

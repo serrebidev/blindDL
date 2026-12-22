@@ -755,7 +755,9 @@ class MainFrame(wx.Frame):
                 f"{failed} failed/cancelled",
                 1,
             )
-        if item.status == STATUS_DONE:
+        if item.status == STATUS_DONE and item.resumed_seed:
+            item.resumed_seed = False
+        elif item.status == STATUS_DONE:
             if self.notebook.GetSelection() == TAB_LIBRARY:
                 self.library_panel.refresh(announce=False)
             self.announce(f"Finished: {item.title}")
@@ -1473,12 +1475,12 @@ class MainFrame(wx.Frame):
             return
         update, package = self._pending_update
         active, queued, _done, _failed = self.queue.counts()
-        if active or queued:
+        if active or queued or self._in_use():
             if not self._pending_update_announced:
                 self._pending_update_announced = True
                 self.announce(
                     f"blindDL {update.version} is ready and installs once "
-                    "the downloads finish."
+                    "downloads and playback finish."
                 )
             self._start_update_idle_timer()
             return
@@ -1491,6 +1493,12 @@ class MainFrame(wx.Frame):
             daemon=True,
             name="blinddl-auto-install",
         ).start()
+
+    def _in_use(self):
+        """Whether something is playing, or a dialog is waiting for an answer."""
+        return any(player.is_playing() for player in self._players()) or any(
+            isinstance(window, wx.Dialog) and window.IsModal()
+            for window in wx.GetTopLevelWindows())
 
     def _install_update_worker(self, update, package):
         lines = []

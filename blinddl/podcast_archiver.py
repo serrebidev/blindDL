@@ -750,8 +750,12 @@ def resolve_podcast_url(value, *, get=requests.get,
         raise RuntimeError("Enter a podcast RSS URL or search by name.")
     match = _APPLE_PODCAST_ID_RE.search(urlparse(value).path)
     if match and is_apple_podcast_url(value):
+        # Apple looks a show up in one country, the United States unless told;
+        # a link names its own.
+        country = re.match(r"/([A-Za-z]{2})/", urlparse(value).path)
         response = _request(get, APPLE_LOOKUP_URL, params={
             "id": match.group(1), "entity": "podcast",
+            "country": country.group(1) if country else "US",
         }, timeout=timeout)
         for item in response.json().get("results") or []:
             feed_url = _http_url(item.get("feedUrl"))

@@ -502,6 +502,10 @@ class SubsPanel(wx.Panel):
                   kind=subscriptions.KIND_FEED, username=""):
         if self.closing:
             return
+        if any(sub["url"].casefold() == url.casefold()
+               for sub in self.frame.subs.snapshot()):
+            self.frame.announce(f"Already subscribed: {title}.")
+            return
         self.frame.subs.add(
             url, title, [i["id"] for i in items], order=order, kind=kind,
             username=username)

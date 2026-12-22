@@ -40,6 +40,8 @@ def _load(output_dir: Path) -> dict:
         cache = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
+    if not isinstance(cache, dict):
+        return {}
     _LOADED[path] = (stamp.st_mtime, stamp.st_size, cache)
     return cache
 

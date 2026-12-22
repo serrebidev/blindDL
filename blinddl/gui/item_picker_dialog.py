@@ -278,7 +278,8 @@ class ItemPickerDialog(wx.Dialog):
                        for row in range(len(self.items)))
         total = len(self.items)
         self.count_text.SetLabel(f"{selected} of {total} selected")
-        self.download_btn.Enable(selected > 0)
+        # Never disabled: it is the default button, and Enter on a disabled
+        # one is swallowed in silence. on_download says what is missing.
         self.select_all_btn.Enable(selected < total)
         self.clear_btn.Enable(selected > 0)
         if self.player is not None:

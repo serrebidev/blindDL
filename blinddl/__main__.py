@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 from .runtime import (
-    prepare_certificates, prepare_runtime_path, restore_library_path,
+    hide_child_consoles, prepare_certificates, prepare_runtime_path,
+    restore_library_path,
 )
 
 
@@ -207,6 +208,7 @@ def main() -> int | None:
     restore_library_path()
     prepare_runtime_path()
     prepare_certificates()
+    hide_child_consoles()
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
         return _self_test(sys.argv[2])
     if len(sys.argv) == 3 and sys.argv[1] == "--app-bound-export":

@@ -467,6 +467,9 @@ def queue_result(queue, item, engine, folder=""):
     if engine == ENGINE_MUSIC:
         if kind in ("sideb", "deezer"):
             return queue.add_sideb(item["url"], item["title"], folder=folder)
+        if kind == "mixcloud":
+            return queue.add_ytdlp(
+                item["url"], item["title"], audio_only=True, folder=folder)
         return queue.add_musicdl(item["song_info"], item["title"], folder=folder)
     if engine == ENGINE_DEEZER:
         return queue.add_sideb(item["url"], item["title"], folder=folder)
@@ -1715,9 +1718,9 @@ class SearchPanel(wx.Panel):
                 f"({self.frame.config['search_timeout_s']:g} seconds)..."
             )
         elif engine == ENGINE_MUSIC:
-            # Side B's Deezer catalog search goes out next to the musicdl
-            # sites and reports through the same per-site callback.
-            count = len(sources) + 2
+            # Side B, Deezer and Mixcloud go out next to the musicdl sites
+            # and report through the same per-site callback.
+            count = len(sources) + 3
             site_word = "site" if count == 1 else "sites"
             self.frame.announce(
                 f"Searching {count} music {site_word} "
@@ -2108,7 +2111,9 @@ class SearchPanel(wx.Panel):
 
     def _add_site(self, token, engine, source, items):
         """Append one site's results. Runs on the GUI thread."""
-        if self.closing or token is not self.token or source in self.shown_sources:
+        # A source may answer twice: with nothing that matched well, and then
+        # with its best guesses once no other source had anything either.
+        if self.closing or token is not self.token:
             return
         self.shown_sources.add(source)
         if not items:
@@ -2210,6 +2215,14 @@ class SearchPanel(wx.Panel):
                 item.get("feed_url") or item.get("url") or ""
             ).strip().casefold().rstrip("/")
             return f"podcast\x00{feed_url}"
+        if kind in ("archive", "audiobook"):
+            # Two uploads or two readings of one title are a choice.
+            return f"{kind}\x00{item.get('id') or item.get('title')}"
+        if kind in ("adult", "torrent"):
+            # These name no artist, so a shared title says nothing.
+            where = (item.get("url") or item.get("download_url")
+                     or item.get("magnet") or item.get("title"))
+            return f"{kind}\x00{where}"
         # An album or playlist is a different thing from a track that shares
         # its name, so collection kinds carry themselves into the key. Plain
         # tracks keep the artist+title key, which is what merges the same
@@ -2530,11 +2543,16 @@ class SearchPanel(wx.Panel):
                 (args["query"], token, engine, stop, args["order"],
                  args["kind"], args["artist_scope"], self.depth),
             ))
-            jobs.append((
-                self._mixcloud_search,
-                (args["query"], token, engine, stop, args["order"],
-                 self.depth),
-            ))
+            if not (search_kind.is_collection(args["kind"])
+                    or args["kind"] == search_kind.KIND_ARTIST
+                    and args["artist_scope"] != search_kind.ARTIST_SCOPE_ALL
+                    and args["artist_scope"] != search_kind.ARTIST_SCOPE_SONGS):
+                # An album or playlist list is Deezer's alone; see _search.
+                jobs.append((
+                    self._mixcloud_search,
+                    (args["query"], token, engine, stop, args["order"],
+                     self.depth),
+                ))
         else:
             jobs.append((
                 self._search,
@@ -2602,10 +2620,23 @@ class SearchPanel(wx.Panel):
         self.frame.announce(message)
         if pending:
             self.timer.Start(10000)
-        if self.results and not self.query_text.HasFocus():
-            self.results_list.SetFocus()
+        if (self.results and not self.query_text.HasFocus()
+                and not self.results_list.HasFocus()):
+            # Somebody reading another tab, another window or the rows that
+            # have already arrived is not to be pulled to the first result.
+            if self._has_focus_inside():
+                self.results_list.SetFocus()
             self.results_list.Focus(0)
             self.results_list.Select(0)
+
+    def _has_focus_inside(self):
+        """Whether the keyboard is on this page, away from its player."""
+        window = wx.Window.FindFocus()
+        while window is not None and window is not self:
+            if window is self.player:
+                return False
+            window = window.GetParent()
+        return window is self
 
     # -- download -----------------------------------------------------------
 
@@ -2974,6 +3005,8 @@ class SearchPanel(wx.Panel):
         # Same reason as starting a browse: whatever the old list was left
         # waiting on must not be allowed to land on top of it now.
         self.token = self.browse_token = object()
+        # A page still being read when this was pressed will not report back.
+        self.search_btn.Enable()
         self.results = previous["results"]
         self._result_index = previous["index"]
         self.result_engine = previous["engine"]

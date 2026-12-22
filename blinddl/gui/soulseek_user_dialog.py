@@ -218,6 +218,9 @@ class UserBrowserDialog(wx.Dialog):
         self.directories = list(directories)
         self._by_name = {row["name"].casefold(): row for row in self.directories}
         self._build_tree()
+        # With a filter typed in, choosing a folder leaves the list alone, so
+        # it would go on showing the files of whoever was browsed before.
+        self._render()
         file_count = sum(len(row["files"]) for row in self.directories)
         self.frame.announce(
             f"Loaded {len(self.directories)} folders and {file_count} files from {self._username()}."
@@ -323,7 +326,7 @@ class UserBrowserDialog(wx.Dialog):
                 self.list.SetItem(row, 3, item.get("folder", ""))
 
     def on_tree_selected(self, event):
-        if not self.filter_text.GetValue():
+        if not self.filter_text.GetValue().strip():
             self._render()
         event.Skip()
 
