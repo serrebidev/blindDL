@@ -58,7 +58,7 @@ def _version(executable):
             timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except (OSError, subprocess.SubprocessError):
+    except Exception:  # noqa: BLE001 - an unreadable or mocked executable
         return None
     match = _VERSION_RE.search((result.stdout or "") + "\n" + (result.stderr or ""))
     if not match:
@@ -66,8 +66,8 @@ def _version(executable):
     return tuple(int(part or 0) for part in match.groups())
 
 
-def find_gamdl():
-    """Return a current gamdl executable, or None when none is usable."""
+def _find_gamdl_info():
+    """Return (executable path, version) for a usable gamdl, or (None, None)."""
     seen = set()
     for candidate in _candidate_paths():
         path = os.path.abspath(os.path.expanduser(candidate))
@@ -77,8 +77,51 @@ def find_gamdl():
         seen.add(key)
         version = _version(path)
         if version and version >= MIN_VERSION:
-            return path
-    return None
+            return path, version
+    return None, None
+
+
+def find_gamdl():
+    """Return a current gamdl executable, or None when none is usable."""
+    return _find_gamdl_info()[0]
+
+
+def _is_gamdl5(version):
+    return bool(version) and version[0] >= 5
+
+
+def _gamdl_auth_path():
+    """Find gamdl 5's saved Apple Account file (default or configured)."""
+    config_path = os.environ.get("GAMDL_CONFIG", "").strip()
+    config_file = (Path(os.path.expanduser(config_path)) if config_path
+                   else Path.home() / ".gamdl" / "config.yml")
+    try:
+        text = config_file.read_text(encoding="utf-8", errors="replace")
+        match = re.search(
+            r"^\s*apple_auth_path:\s*['\"]?([^'\"\n#]+)", text,
+            re.MULTILINE,
+        )
+        if match:
+            auth_path = Path(os.path.expanduser(match.group(1).strip()))
+            if not auth_path.is_absolute():
+                auth_path = config_file.parent / auth_path
+            return auth_path
+    except OSError:
+        pass
+    return Path.home() / ".gamdl" / "apple-auth.json"
+
+
+def _cookies_have_media_token(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                fields = line.strip().split("\t")
+                if len(fields) >= 7 and fields[5].strip() == "media-user-token" \
+                        and fields[6].strip():
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def _snapshot_files(root):
@@ -103,8 +146,22 @@ def _has_new_nonempty_file(root, before):
     return False
 
 
-def available():
-    return find_gamdl() is not None
+def available(config=None):
+    """True when gamdl is installed and has the sign-in it needs."""
+    path, version = _find_gamdl_info()
+    if not path:
+        return False
+    cookies = str((config or {}).get("apple_music_cookies") or "").strip()
+    if _is_gamdl5(version):
+        if not _gamdl_auth_path().is_file():
+            return False
+        # A configured but missing cookies file is a setup error the native
+        # path will report clearly, not a reason to use gamdl silently.
+        if cookies and not os.path.isfile(cookies):
+            return False
+        return True
+    return bool(cookies and os.path.isfile(cookies)
+                and _cookies_have_media_token(cookies))
 
 
 def download(url, out_dir, config=None, cancel_event=None):
@@ -117,33 +174,58 @@ def download(url, out_dir, config=None, cancel_event=None):
     executable = find_gamdl()
     if not executable:
         raise RuntimeError(
-            "gamdl 3.9.1 or newer is not installed. Install gamdl separately "
+            "gamdl 3.9.1 or 5.x is not installed. Install gamdl separately "
             "or set BLINDDL_GAMDL to its executable."
         )
 
+    version = _version(executable)
     cookies = str((config or {}).get("apple_music_cookies") or "").strip()
-    if not cookies or not os.path.isfile(cookies):
-        raise RuntimeError(
-            "No Apple Music cookies file configured. Export your browser "
-            "cookies while logged in at music.apple.com (Settings, Accounts, "
-            "Apple Music)."
-        )
+    audio_format = str((config or {}).get("apple_music_format") or "m4a")
+    temp_dir = None
+    if _is_gamdl5(version):
+        if not _gamdl_auth_path().is_file():
+            raise RuntimeError(
+                "gamdl 5 needs an Apple Account sign-in. Run `gamdl auth` "
+                "in a terminal once, then try again."
+            )
+        temp_dir = tempfile.mkdtemp(prefix="blinddl-gamdl-tmp-")
+        command = [
+            executable,
+            "rip",
+            url,
+            "--output-dir",
+            os.path.abspath(out_dir),
+            "--temp-path",
+            temp_dir,
+            "--no-database",
+            "--no-lyrics-file",
+            "--no-progress",
+            "--no-overwrite",
+        ]
+        if audio_format == "alac":
+            command += ["--song-codec", "alac"]
+    else:
+        if not cookies or not os.path.isfile(cookies):
+            raise RuntimeError(
+                "No Apple Music cookies file configured. Export your browser "
+                "cookies while logged in at music.apple.com (Settings, "
+                "Accounts, Apple Music)."
+            )
+        command = [
+            executable,
+            "-n",
+            "--no-exceptions",
+            "--log-level",
+            "WARNING",
+            "--cookies-path",
+            cookies,
+            "--output-path",
+            os.path.abspath(out_dir),
+            url,
+        ]
 
     os.makedirs(out_dir, exist_ok=True)
     before = _snapshot_files(os.path.abspath(out_dir))
-    command = [
-        executable,
-        "-n",
-        "--no-exceptions",
-        "--log-level",
-        "WARNING",
-        "--cookies-path",
-        cookies,
-        "--output-path",
-        os.path.abspath(out_dir),
-        url,
-    ]
-
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     log_path = None
     try:
@@ -192,3 +274,5 @@ def download(url, out_dir, config=None, cancel_event=None):
                 os.unlink(log_path)
             except OSError:
                 pass
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)

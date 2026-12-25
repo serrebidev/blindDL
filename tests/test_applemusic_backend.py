@@ -681,5 +681,260 @@ class AppleMusicBrowseTests(unittest.TestCase):
         get.assert_not_called()
 
 
+class AppleMusicFixTests(unittest.TestCase):
+    def test_parse_countryless_url_has_no_storefront(self):
+        info = applemusic_backend.parse_apple_url(
+            "https://music.apple.com/album/x/123")
+        self.assertIsNone(info["storefront"])
+        self.assertEqual(info["media_id"], "123")
+        self.assertFalse(info["library"])
+
+    def test_parse_beta_and_classical_hosts(self):
+        for host in ("beta.music.apple.com", "classical.music.apple.com"):
+            url = f"https://{host}/us/album/x/1440915329"
+            self.assertTrue(applemusic_backend.is_apple_music_url(url))
+            self.assertEqual(
+                applemusic_backend.parse_apple_url(url)["media_id"],
+                "1440915329")
+
+    def test_parse_library_urls_mark_library(self):
+        playlist = applemusic_backend.parse_apple_url(
+            "https://music.apple.com/us/library/playlist/pl.u-123")
+        self.assertEqual(playlist["media_type"], "playlist")
+        self.assertEqual(playlist["media_id"], "pl.u-123")
+        self.assertEqual(playlist["storefront"], "us")
+        self.assertTrue(playlist["library"])
+        song = applemusic_backend.parse_apple_url(
+            "https://music.apple.com/gb/library-songs/456")
+        self.assertEqual(song["media_type"], "song")
+        self.assertEqual(song["media_id"], "456")
+        self.assertEqual(song["storefront"], "gb")
+        self.assertTrue(song["library"])
+        self.assertTrue(applemusic_backend.is_apple_music_url(
+            "https://music.apple.com/us/library/songs/456"))
+
+    def test_parse_strips_id_prefix_on_music_host(self):
+        info = applemusic_backend.parse_apple_url(
+            "https://music.apple.com/us/album/x/id123")
+        self.assertEqual(info["media_id"], "123")
+
+    def test_search_uses_configured_storefront(self):
+        with mock.patch.object(applemusic_backend.requests, "get",
+                               return_value=_response({"results": []})) as get:
+            applemusic_backend.search(
+                "query", config={"apple_music_storefront": "GB"})
+        self.assertEqual(get.call_args.kwargs["params"]["country"], "gb")
+
+    def test_playlist_item_sizes_artwork_and_keeps_storefront(self):
+        item = applemusic_backend._catalog_playlist_item({
+            "id": "pl.1",
+            "attributes": {
+                "name": "Mix",
+                "artwork": {"url": "https://is1-ssl.mzstatic.com/x/{w}x{h}bb.jpg"},
+            },
+        }, "gb")
+        self.assertEqual(item["url"],
+                         "https://music.apple.com/gb/playlist/pl.1")
+        self.assertEqual(item["artwork_url"],
+                         "https://is1-ssl.mzstatic.com/x/600x600bb.jpg")
+
+    def test_collection_pagination_follows_next_links(self):
+        api = mock.Mock()
+        api.getextendedapidata.return_value = {"data": [{"id": "3"}]}
+        collection = {"relationships": {"tracks": {
+            "data": [{"id": "1"}, {"id": "2"}],
+            "next": "/v1/catalog/us/playlists/pl.x/tracks?offset=2",
+        }}}
+        result = applemusic_backend._complete_collection_tracks(api, collection)
+        self.assertEqual([track["id"] for track in
+                          applemusic_backend._relationships_tracks(result)],
+                         ["1", "2", "3"])
+        api.getextendedapidata.assert_called_once()
+
+    def test_catalog_album_paginates_track_relationship(self):
+        api = mock.Mock()
+        api.storefront = "gb"
+        api.language = "en-US"
+        api.client.get.return_value = _response({"data": [{
+            "id": "1",
+            "attributes": {"name": "Album"},
+            "relationships": {"tracks": {
+                "data": [{"id": "10"}],
+                "next": "/v1/catalog/gb/albums/1/tracks?offset=1",
+            }},
+        }]})
+        api.getextendedapidata.return_value = {"data": [{"id": "11"}]}
+        collection = applemusic_backend._catalog_album(api, "1")
+        self.assertEqual(
+            [track["id"] for track in
+             applemusic_backend._relationships_tracks(collection)],
+            ["10", "11"])
+
+    def test_library_playlist_items_use_catalog_ids(self):
+        resource = {
+            "attributes": {"name": "Library Mix"},
+            "relationships": {"tracks": {"data": [
+                {"id": "lib1", "attributes": {
+                    "name": "Song", "artistName": "Artist",
+                    "playParams": {"catalogId": "55"},
+                    "artwork": {"url":
+                                "https://is1-ssl.mzstatic.com/x/{w}x{h}bb.jpg"},
+                }},
+                {"id": "lib2", "attributes": {"name": "Local Only"}},
+            ]}},
+        }
+        api = mock.Mock()
+        api.storefront = "gb"
+        api.language = "en-US"
+        api.client.get.return_value = _response({"data": [resource]})
+        with mock.patch.object(applemusic_backend, "_authenticated_api",
+                               return_value=(api, None)):
+            items = applemusic_backend._library_collection_items(
+                {"media_type": "playlist", "media_id": "pl.u-1",
+                 "storefront": "gb", "library": True}, {})
+        self.assertEqual([item["title"] for item in items], ["Song"])
+        self.assertEqual(items[0]["url"],
+                         "https://music.apple.com/gb/song/55")
+        self.assertEqual(items[0]["artwork_url"],
+                         "https://is1-ssl.mzstatic.com/x/600x600bb.jpg")
+        call = api.client.get.call_args
+        self.assertTrue(call.args[0].endswith(
+            "/v1/me/library/playlists/pl.u-1"))
+        self.assertEqual(call.kwargs["params"]["include"], "catalog,tracks")
+
+    def test_album_download_continues_after_a_failed_track(self):
+        api = mock.Mock()
+        api.client.get.return_value = _response({"data": [{
+            "attributes": {"name": "Album"},
+            "relationships": {"tracks": {"data": [
+                {"id": "1", "attributes": {"playParams": {"catalogId": "1"}}},
+                {"id": "2", "attributes": {"playParams": {"catalogId": "2"}}},
+            ]}},
+        }]})
+        progress = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_authenticated_api",
+                                   return_value=(api, None)), \
+                 mock.patch.object(applemusic_backend, "_catalog_song",
+                                   side_effect=[{"id": "1"}, {"id": "2"}]), \
+                 mock.patch.object(applemusic_backend, "_download_song",
+                                   side_effect=[RuntimeError("bad track"), "ok"]):
+                result = applemusic_backend.download(
+                    "https://music.apple.com/us/album/x/9", tmp,
+                    {"apple_music_cookies": "/x"},
+                    progress_cb=lambda done, total: progress.append(
+                        (done, total)))
+        self.assertEqual(result, os.path.join(tmp, "Album"))
+        self.assertEqual(progress, [(1, 2), (2, 2)])
+
+    def test_album_download_fails_when_every_track_fails(self):
+        api = mock.Mock()
+        api.client.get.return_value = _response({"data": [{
+            "attributes": {"name": "Album"},
+            "relationships": {"tracks": {"data": [
+                {"id": "1", "attributes": {"playParams": {"catalogId": "1"}}},
+            ]}},
+        }]})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_authenticated_api",
+                                   return_value=(api, None)), \
+                 mock.patch.object(applemusic_backend, "_catalog_song",
+                                   return_value={"id": "1"}), \
+                 mock.patch.object(applemusic_backend, "_download_song",
+                                   side_effect=RuntimeError("broken")):
+                with self.assertRaisesRegex(RuntimeError,
+                                            "Could not download any track"):
+                    applemusic_backend.download(
+                        "https://music.apple.com/us/album/x/9", tmp,
+                        {"apple_music_cookies": "/x"})
+
+    def test_single_download_reports_progress(self):
+        api = mock.Mock()
+        api.getsong.return_value = {"data": [{"id": "1"}]}
+        progress = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_authenticated_api",
+                                   return_value=(api, None)), \
+                 mock.patch.object(applemusic_backend, "_download_song",
+                                   return_value="song.m4a"):
+                result = applemusic_backend.download(
+                    "https://music.apple.com/us/song/1", tmp,
+                    {"apple_music_cookies": "/x"},
+                    progress_cb=lambda done, total: progress.append(
+                        (done, total)))
+        self.assertEqual(result, "song.m4a")
+        self.assertEqual(progress, [(0, 1), (1, 1)])
+
+    def test_modern_codec_falls_back_to_legacy_aac(self):
+        from musicdl.modules.utils import appleutils
+
+        modern = SimpleNamespace(
+            media_tags=None, cover_url="", lyrics=None,
+            stream_info=None, decryption_key=None)
+        legacy = SimpleNamespace(
+            media_tags=SimpleNamespace(
+                track=1, title="One", asmp4tags=lambda: {}),
+            cover_url="", lyrics=None,
+            stream_info=SimpleNamespace(
+                audio_track=SimpleNamespace(
+                    stream_url="https://example.test/legacy.m3u8")),
+            decryption_key=SimpleNamespace(
+                audio_track=SimpleNamespace(key="11" * 16)),
+        )
+        codecs = []
+
+        def fake_getdownloaditem(**kwargs):
+            codecs.append(kwargs["codec"])
+            return modern if len(codecs) == 1 else legacy
+
+        def fake_stream(stream_url, key, path, cancel_event=None,
+                        decryption_kid=None):
+            with open(path, "wb") as handle:
+                handle.write(b"audio")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch(
+                "musicdl.modules.utils.appleutils."
+                "AppleMusicClientDownloadSongUtils.getdownloaditem",
+                side_effect=fake_getdownloaditem,
+            ), mock.patch.object(applemusic_backend, "_download_stream",
+                                 side_effect=fake_stream), \
+                 mock.patch.object(applemusic_backend, "_write_tags"):
+                out = applemusic_backend._download_song(
+                    mock.Mock(), None, {"attributes": {"name": "One"}},
+                    None, tmp, audio_format="m4a")
+            self.assertEqual(codecs,
+                             [appleutils.SongCodec.AAC,
+                              appleutils.SongCodec.AAC_LEGACY])
+            self.assertTrue(out.endswith("01 One.m4a"))
+            self.assertTrue(os.path.isfile(out))
+
+    def test_modern_stream_uses_kid_key_dictionary(self):
+        def fake_hls(self, filename, info_dict):
+            with open(filename, "wb") as handle:
+                handle.write(b"encrypted")
+            return True, ""
+
+        def fake_ffmpeg(command, **kwargs):
+            with open(command[-1], "wb") as handle:
+                handle.write(b"decoded")
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "song.m4a")
+            with mock.patch(
+                "yt_dlp.downloader.hls.HlsFD.download", autospec=True,
+                side_effect=fake_hls,
+            ), mock.patch.object(applemusic_backend.subprocess, "run",
+                                 side_effect=fake_ffmpeg) as run:
+                applemusic_backend._download_stream(
+                    "https://example.test/s.m3u8", "11" * 16, out,
+                    decryption_kid="22" * 16)
+            command = run.call_args.args[0]
+            self.assertIn("-decryption_keys", command)
+            self.assertIn(f"{'22' * 16}={'11' * 16}", command)
+            self.assertTrue(os.path.isfile(out))
+
+
 if __name__ == "__main__":
     unittest.main()

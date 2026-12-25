@@ -11,9 +11,9 @@ token, catalog metadata, Widevine L3 license exchange, then a CENC
 decrypt-and-remux to M4A (yt-dlp's HLS downloader assembles the encrypted
 fragmented MP4 and ffmpeg's MOV demuxer decrypts it) -- the same technique
 the gamdl / AppleMusicDecrypt family of tools pioneered. When gamdl 3.9.1+
-is installed separately, blindDL prefers it for M4A downloads and keeps its
-dependency environment isolated from blindDL. Without gamdl, the built-in
-yt-dlp/ffmpeg path remains available.
+or 5.x is installed separately, blindDL prefers it for M4A downloads and
+keeps its dependency environment isolated from blindDL. Without gamdl, the
+built-in yt-dlp/ffmpeg path remains available.
 
 A full track still needs an Apple Music subscription. Export your browser
 cookies while logged in at music.apple.com (Settings, Accounts, Apple Music,
@@ -22,11 +22,13 @@ cookies, search and URL resolution keep working; downloads raise a clear
 error instead.
 """
 
+import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -47,6 +49,7 @@ _SEARCH_SOURCE = "Apple Music"
 _ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 _ITUNES_LOOKUP_URL = "https://itunes.apple.com/lookup"
 _AMP_API_URL = "https://amp-api.music.apple.com"
+_LOG = logging.getLogger(__name__)
 
 # Output formats for Apple Music downloads. ``m4a`` keeps Apple's AAC
 # untouched; the MP3 options re-encode it through libmp3lame (present in the
@@ -56,6 +59,8 @@ _AMP_API_URL = "https://amp-api.music.apple.com"
 APPLE_OUTPUT_FORMATS = {
     "m4a": {"label": "M4A (AAC, original)", "ext": "m4a",
             "ffmpeg_args": []},
+    "alac": {"label": "ALAC (lossless, .m4a)", "ext": "m4a",
+             "ffmpeg_args": []},
     "mp3_v0": {"label": "MP3 V0 (~245 kbps VBR)", "ext": "mp3",
                 "ffmpeg_args": ["-q:a", "0"]},
     "mp3_v2": {"label": "MP3 V2 (~190 kbps VBR)", "ext": "mp3",
@@ -68,13 +73,14 @@ APPLE_OUTPUT_FORMATS = {
 # links: /{cc}/{type}/... where type is a known media type, so a bare
 # music.apple.com page never gets routed to this backend.
 _APPLE_URL_RE = re.compile(
-    r"^https?://(?:(?:geo|embed)\.)?music\.apple\.com/(?:[a-z]{2}/)?"
+    r"^https?://(?:[a-z0-9-]+\.)?music\.apple\.com/(?:[a-z]{2}/)?"
+    r"(?:library/)?"
     r"(?:songs?|albums?|playlists?|artists?|music-videos?|posts?|stations?"
     r"|library-songs?|library-albums?|library-playlists?)/",
     re.IGNORECASE)
 # Legacy iTunes storefront links: itunes.apple.com/us/album/{slug}/id123
 _ITUNES_STORE_URL_RE = re.compile(
-    r"^https?://itunes\.apple\.com/[^/]+/(?:album|playlist|artist)/",
+    r"^https?://itunes\.apple\.com/[^/]+/(?:song|album|playlist|artist)/",
     re.IGNORECASE)
 _ITUNES_ID_PART_RE = re.compile(r"^id(\d+)$", re.IGNORECASE)
 
@@ -87,11 +93,28 @@ _MEDIA_TYPE_MAP = {
     "musicvideo": "music_video",
     "post": "post", "station": "station", "stations": "station",
     "library-song": "song", "library-songs": "song",
-    "library-album": "album", "library-playlist": "playlist",
-    "library-playlists": "playlist",
+    "library-album": "album", "library-albums": "album",
+    "library-playlist": "playlist", "library-playlists": "playlist",
 }
 
 _UNSUPPORTED_MEDIA_TYPES = ("artist", "music_video", "post", "station")
+
+
+def _normalise_storefront(value, default="us"):
+    value = str(value or "").strip().lower()
+    return value if re.fullmatch(r"[a-z]{2}", value) else default
+
+
+def _config_storefront(config):
+    return _normalise_storefront((config or {}).get("apple_music_storefront"), "us")
+
+
+def _amp_artwork_url(artwork, size=600):
+    template = str((artwork or {}).get("url") or "")
+    if not template:
+        return ""
+    return (template.replace("{w}", str(size)).replace("{h}", str(size))
+            .replace("{f}", "jpg").replace("{c}", "bb"))
 
 
 def is_apple_music_url(url):
@@ -121,41 +144,62 @@ def parse_apple_url(url):
     path = parsed.path or ""
     media_id = None
     media_type = None
+    storefront = None
+    is_library = False
     if host == "itunes.apple.com":
         parts = [p for p in path.strip("/").split("/") if p]
         # /{country}/{type}/{slug}/id{id} or /{country}/{type}/id{id}
         if len(parts) >= 3:
-            storefront, media_type = parts[0], parts[1]
+            storefront, media_type = parts[0].lower(), parts[1]
             for part in parts[2:]:
                 match = _ITUNES_ID_PART_RE.match(part)
                 if match:
                     media_id = match.group(1)
                     break
     else:
-        # music.apple.com/{cc}/{type}/{slug}/{id} or /{cc}/{type}/{id}
+        # music.apple.com/{cc}/{type}/{slug}/{id}, /{type}/{id}, and
+        # music.apple.com/{cc}/library/{type}/{id} all name the same media.
         parts = [p for p in path.strip("/").split("/") if p]
-        if parts and parts[0].lower() in _MEDIA_TYPE_MAP:
-            # Apple also links without a country and picks one by location.
-            parts.insert(0, "us")
-        if len(parts) >= 2:
-            storefront = parts[0]
-            media_type = parts[1]
+        if (len(parts) >= 2 and re.fullmatch(r"[a-z]{2}", parts[0], re.IGNORECASE)
+                and (parts[1].lower() in _MEDIA_TYPE_MAP
+                     or parts[1].lower() == "library")):
+            storefront = parts[0].lower()
+            parts = parts[1:]
+        if parts and parts[0].lower() == "library":
+            is_library = True
+            parts = parts[1:]
+        if parts and parts[0].lower().startswith("library-"):
+            is_library = True
+            media_type = parts[0].lower()[len("library-"):]
+            id_parts = parts[1:]
+        elif parts:
+            media_type = parts[0].lower()
+            id_parts = parts[1:]
+        else:
+            id_parts = []
+        for part in reversed(id_parts):
+            id_match = _ITUNES_ID_PART_RE.match(part)
+            if id_match:
+                media_id = id_match.group(1)
+                break
             # Catalog ids are numeric (songs, albums, artists) or prefixed
             # (playlists: pl.*, stations: ra.*, curators: sp.*).
             if re.fullmatch(r"\d+|[a-z]{2}\.[A-Za-z0-9._-]+",
-                            parts[-1] or "", re.IGNORECASE):
-                media_id = parts[-1]
+                            part or "", re.IGNORECASE):
+                media_id = part
+                break
     if not media_id:
         return None
     media_type = _MEDIA_TYPE_MAP.get(str(media_type or "").lower())
     if media_type is None:
         return None
     return {
-        "storefront": storefront,
+        "storefront": _normalise_storefront(storefront, None) if storefront else None,
         "media_type": media_type,
         "media_id": media_id,
         "sub_id": sub_id,
         "url": url,
+        "library": is_library,
     }
 
 
@@ -202,19 +246,20 @@ def search(query, config=None, order=None, kind=KIND_BEST,
     kind = search_kind.normalize(kind)
     artist_scope = search_kind.normalize_artist_scope(artist_scope)
 
+    storefront = _config_storefront(config)
+
     def itunes_search(entity, attribute, item_kind):
         params = {
             "term": query,
             "media": "music",
             "entity": entity,
             "limit": 200,
+            "country": storefront,
         }
         if attribute:
             params["attribute"] = attribute
         try:
-            response = requests.get(
-                _ITUNES_SEARCH_URL, params=params, timeout=30)
-            response.raise_for_status()
+            response = _http_get(_ITUNES_SEARCH_URL, params=params)
             results = response.json().get("results", [])
         except (requests.RequestException, ValueError):
             return []
@@ -232,20 +277,21 @@ def search(query, config=None, order=None, kind=KIND_BEST,
         return items
 
     if kind == KIND_PLAYLIST:
-        return _catalog_playlist_search(query)
+        return _catalog_playlist_search(query, storefront=storefront)
 
     if kind == KIND_ARTIST:
         if artist_scope == ARTIST_SCOPE_ALBUMS:
             return itunes_search("album", "artistTerm", KIND_ALBUM)
         if artist_scope == ARTIST_SCOPE_PLAYLISTS:
-            return _catalog_playlist_search(query)
+            return _catalog_playlist_search(query, storefront=storefront)
         if artist_scope == ARTIST_SCOPE_ALL:
             # Split the 200-row budget so songs do not crowd out the
             # albums and playlists.
             budget = 200 // 3
             items = itunes_search("song", "artistTerm", KIND_TRACK)[:budget]
             items.extend(itunes_search("album", "artistTerm", KIND_ALBUM)[:budget])
-            items.extend(_catalog_playlist_search(query, budget))
+            items.extend(_catalog_playlist_search(query, budget,
+                                                  storefront=storefront))
             return items
         # ARTIST_SCOPE_SONGS
         return itunes_search("song", "artistTerm", KIND_TRACK)
@@ -256,7 +302,7 @@ def search(query, config=None, order=None, kind=KIND_BEST,
     return itunes_search(entity, attribute, kind)
 
 
-def _catalog_playlist_search(query, limit=25):
+def _catalog_playlist_search(query, limit=25, storefront="us"):
     """Playlists matching *query*, from the anonymous catalog API.
 
     iTunes' public search has no playlist entity, so a Playlist search --
@@ -266,23 +312,26 @@ def _catalog_playlist_search(query, limit=25):
     answered with HTTP 400).
     """
     limit = max(1, min(int(limit or 25), 25))
+    storefront = _normalise_storefront(storefront)
     try:
-        api = _anonymous_api()
+        api = _anonymous_api(storefront)
         results = api.getsearchresults(
             query, types="playlists", limit=limit)
     except Exception:  # noqa: BLE001 - offline or token failure
         return []
     data = (results.get("results", {}).get("playlists", {}).get("data")
             or [])
-    return [_catalog_playlist_item(playlist) for playlist in data]
+    return [_catalog_playlist_item(playlist, storefront)
+            for playlist in data]
 
 
-def _catalog_playlist_item(playlist):
+def _catalog_playlist_item(playlist, storefront="us"):
     """One row for a whole Apple Music playlist."""
     attrs = playlist.get("attributes") or {}
     name = attrs.get("name") or "Unknown playlist"
     playlist_id = playlist.get("id") or ""
     track_count = int(attrs.get("trackCount") or 0)
+    storefront = _normalise_storefront(storefront)
     return {
         "id": f"applemusic:playlist:{playlist_id or name}",
         # Like an album row: pressing Enter resolves it to its tracks
@@ -295,9 +344,9 @@ def _catalog_playlist_item(playlist):
         "duration_s": 0,
         "tracks": track_count,
         "format": search_kind.playlist_type_label(track_count),
-        "url": (f"https://music.apple.com/us/playlist/{playlist_id}"
+        "url": (f"https://music.apple.com/{storefront}/playlist/{playlist_id}"
                 if playlist_id else ""),
-        "artwork_url": ((attrs.get("artwork") or {}).get("url") or ""),
+        "artwork_url": _amp_artwork_url(attrs.get("artwork")),
     }
 
 
@@ -348,19 +397,47 @@ def _track_item(track, url):
 
 
 def _larger_artwork(artwork_url):
-    return artwork_url.replace("100x100bb", "600x600bb")
+    return re.sub(r"\d+x\d+bb", "600x600bb", str(artwork_url or ""))
+
+
+def _http_get(url, params=None, timeout=30, retries=3):
+    """GET with timeout and retries for throttling and temporary errors."""
+    last_error = None
+    for attempt in range(retries):
+        try:
+            response = requests.get(url, params=params, timeout=timeout)
+            if (getattr(response, "status_code", None)
+                    in (429, 500, 502, 503, 504)
+                    and attempt < retries - 1):
+                retry_after = None
+                try:
+                    retry_after = float(
+                        (getattr(response, "headers", {}) or {}).get(
+                            "Retry-After", ""))
+                except (TypeError, ValueError):
+                    pass
+                time.sleep(min(retry_after, 10.0) if retry_after is not None
+                           else 0.2 * (attempt + 1))
+                continue
+            response.raise_for_status()
+            return response
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt == retries - 1:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+    raise last_error or RuntimeError(f"Could not fetch {url}")
 
 
 def _lookup(media_id, entity="song", country="us"):
     """One iTunes lookup call; returns the results list or []."""
+    country = _normalise_storefront(country)
     try:
-        response = requests.get(
+        response = _http_get(
             _ITUNES_LOOKUP_URL,
             params={"id": media_id, "entity": entity, "limit": 200,
-                    "country": country or "us"},
-            timeout=30,
+                    "country": country},
         )
-        response.raise_for_status()
         results = response.json().get("results", [])
     except (requests.RequestException, ValueError):
         return []
@@ -380,7 +457,7 @@ def _lookup_song_item(media_id, url, country="us"):
     return _track_item(track, url)
 
 
-def _collection_items(info, url):
+def _collection_items(info, url, config=None):
     """Resolve an album or playlist link to its track list.
 
     The iTunes lookup API returns the release as its first result and every
@@ -388,7 +465,8 @@ def _collection_items(info, url):
     back to an empty list when the link cannot be resolved, and the caller
     then returns a single placeholder item.
     """
-    items, _title = album_items(info["media_id"], info["storefront"])
+    storefront = info["storefront"] or _config_storefront(config)
+    items, _title = album_items(info["media_id"], storefront)
     return items
 
 
@@ -406,11 +484,14 @@ def album_items(album_id, country="us"):
     iTunes' lookup answers an album with the release itself and then one
     entry per track, in the running order of the release. An id it does not
     know -- a playlist's ``pl.*``, most obviously -- comes back with nothing
-    to list rather than raising, so the caller can fall back.
+    to list rather than raising, so the caller can fall back. When iTunes
+    reports more tracks than it returned (its 200-row cap), the catalog API
+    supplies the complete list.
     """
     album_id = str(album_id or "").strip()
     if not album_id:
         raise RuntimeError("No Apple Music album id on that result.")
+    country = _normalise_storefront(country)
     results = _lookup(album_id, entity="song", country=country)
     if len(results) < 2:
         return [], ""
@@ -424,10 +505,18 @@ def album_items(album_id, country="us"):
         item = _track_item(track, track_url)
         item["album"] = item["album"] or title
         items.append(item)
+    try:
+        expected = int(collection.get("trackCount") or 0)
+    except (TypeError, ValueError):
+        expected = 0
+    if len(items) < expected or len(results) >= 200:
+        catalog_items, catalog_title = _amp_album_items(album_id, country)
+        if len(catalog_items) > len(items):
+            return catalog_items, catalog_title or title
     return items, title
 
 
-def artist_albums(artist_id):
+def artist_albums(artist_id, country="us"):
     """(album rows, artist name) for one Apple Music artist id.
 
     The same lookup, asked for albums: the artist comes back first and every
@@ -437,7 +526,8 @@ def artist_albums(artist_id):
     artist_id = str(artist_id or "").strip()
     if not artist_id:
         raise RuntimeError("No Apple Music artist id on that result.")
-    results = _lookup(artist_id, entity="album")
+    results = _lookup(artist_id, entity="album",
+                      country=_normalise_storefront(country))
     name = ""
     items = []
     seen = set()
@@ -454,6 +544,19 @@ def artist_albums(artist_id):
             continue
         seen.add(item["id"])
         items.append(item)
+    return items, name
+
+
+def _amp_album_items(album_id, country="us"):
+    """Full album track list through the catalog API (all pages)."""
+    storefront = _normalise_storefront(country)
+    try:
+        api = _anonymous_api(storefront)
+        collection = _catalog_album(api, album_id)
+    except Exception:  # noqa: BLE001 - keep the iTunes fallback usable
+        return [], ""
+    name = _attr(collection, "name")
+    items = _collection_to_items(collection, storefront)
     return items, name
 
 
@@ -486,23 +589,34 @@ def extract_flat(url, config=None):
     if media_type in _UNSUPPORTED_MEDIA_TYPES:
         raise RuntimeError(
             "blindDL supports Apple Music songs, albums, and playlists only.")
+    storefront = info["storefront"] or _config_storefront(config)
+    if info.get("library"):
+        if media_type == "song" or info.get("sub_id"):
+            items, title = _library_song_items(info, config)
+            return items, title
+        items = _library_collection_items(info, config, storefront)
+        if items:
+            return items, items[0].get("album") or f"Apple Music {media_type}"
+        raise RuntimeError(
+            "Could not resolve that Apple Music library link. Check your "
+            "Apple Music cookies and try the catalog link instead.")
     if media_type == "song" or info.get("sub_id"):
         media_id = info["sub_id"] or info["media_id"]
         item = _lookup_song_item(
-            media_id, url, info["storefront"]) or _placeholder_item(url, "song")
+            media_id, url, storefront) or _placeholder_item(url, "song")
         return [item], item["title"]
-    items = _collection_items(info, url)
+    items = _collection_items(info, url, config)
     if not items:
         # iTunes lookup does not know playlist ids; fall back to the catalog
         # API with an anonymous developer token.
-        items = _catalog_collection_items(info)
+        items = _catalog_collection_items(info, config)
     if items:
         return items, items[0].get("album") or f"Apple Music {media_type}"
     item = _placeholder_item(url, media_type)
     return [item], item["title"]
 
 
-def _anonymous_api():
+def _anonymous_api(storefront="us"):
     """Apple Music catalog API with an anonymous developer token.
 
     The token is generated client-side from the music.apple.com bundle, so
@@ -511,48 +625,135 @@ def _anonymous_api():
     from musicdl.modules.utils import appleutils
 
     return appleutils.AppleMusicClientAPIUtils.create(
-        storefront="us", language="en-US")
+        storefront=_normalise_storefront(storefront), language="en-US")
 
 
-def _catalog_collection_items(info):
+def _catalog_collection_items(info, config=None):
     """Resolve an album/playlist link to its tracks via the catalog API.
 
     Used when the iTunes lookup API cannot answer (playlist ids are
     ``pl.*`` and unknown to it). Returns [] when the link cannot be
     resolved, so the caller can fall back to a placeholder item.
     """
+    storefront = info["storefront"] or _config_storefront(config)
     try:
-        api = _anonymous_api()
+        api = _anonymous_api(storefront)
     except Exception:  # noqa: BLE001 - network/token failure
         return []
     try:
         if info["media_type"] == "playlist":
-            collection = api.getplaylist(
-                info["media_id"], limit_tracks=300)["data"][0]
+            collection = _complete_collection_tracks(
+                api, api.getplaylist(
+                    info["media_id"], limit_tracks=300)["data"][0])
         else:
             collection = _catalog_album(api, info["media_id"])
     except Exception:  # noqa: BLE001 - not found, restricted, offline
         return []
+    return _collection_to_items(collection, storefront)
+
+
+def _collection_to_items(collection, storefront="us"):
+    """Turn a catalog collection resource into queue-ready track rows."""
+    storefront = _normalise_storefront(storefront)
     name = _attr(collection, "name")
-    storefront = info["storefront"] or "us"
     items = []
     for track in _relationships_tracks(collection):
         track_id = _track_id(track)
         if not track_id:
             continue
-        attrs = track.get("attributes") or {}
-        items.append({
-            "id": f"applemusic:{track_id}",
-            "kind": "applemusic",
-            "title": attrs.get("name") or "Unknown title",
-            "artist": attrs.get("artistName") or "",
-            "album": attrs.get("albumName") or name or "",
-            "source": _SEARCH_SOURCE,
-            "duration_s": int(attrs.get("durationInMillis") or 0) // 1000,
-            "url": f"https://music.apple.com/{storefront}/song/{track_id}",
-            "preview_url": (attrs.get("previews") or [{}])[0].get("url") or "",
-            "artwork_url": ((attrs.get("artwork") or {}).get("url") or ""),
-        })
+        item = _amp_track_item(track, track_id, storefront, name)
+        items.append(item)
+    return items
+
+
+def _amp_track_item(track, track_id, storefront="us", album_name=""):
+    attrs = track.get("attributes") or {}
+    storefront = _normalise_storefront(storefront)
+    return {
+        "id": f"applemusic:{track_id}",
+        "kind": "applemusic",
+        "title": attrs.get("name") or "Unknown title",
+        "artist": attrs.get("artistName") or "",
+        "album": attrs.get("albumName") or album_name or "",
+        "source": _SEARCH_SOURCE,
+        "duration_s": int(attrs.get("durationInMillis") or 0) // 1000,
+        "url": f"https://music.apple.com/{storefront}/song/{track_id}",
+        "preview_url": (attrs.get("previews") or [{}])[0].get("url") or "",
+        "artwork_url": _amp_artwork_url(attrs.get("artwork")),
+    }
+
+
+def _library_collection(api, media_type, media_id):
+    """Fetch a logged-in library item with its catalog links/tracks."""
+    endpoint = {"song": "songs", "album": "albums",
+                "playlist": "playlists"}[media_type]
+    include = "catalog" if media_type == "song" else "catalog,tracks"
+    params = {"include": include, "extend": "extendedAssetUrls",
+              "l": getattr(api, "language", "en-US")}
+    if media_type != "song":
+        params.update({"limit[tracks]": 100})
+    response = api.client.get(
+        f"{_AMP_API_URL}/v1/me/library/{endpoint}/{media_id}",
+        params=params,
+    )
+    response.raise_for_status()
+    data = response.json().get("data") or []
+    if not data:
+        raise RuntimeError("Apple Music returned no library item.")
+    collection = data[0]
+    if media_type != "song":
+        _complete_collection_tracks(api, collection)
+    return collection
+
+
+def _library_catalog_id(resource):
+    """The catalog id of a library resource or track, if it has one."""
+    attrs = resource.get("attributes") or {}
+    play_params = attrs.get("playParams") or {}
+    if play_params.get("catalogId"):
+        return str(play_params["catalogId"])
+    catalog = ((resource.get("relationships") or {})
+               .get("catalog") or {})
+    data = catalog.get("data") or []
+    if data and data[0].get("id"):
+        return str(data[0]["id"])
+    return None
+
+
+def _library_song_items(info, config):
+    api, _itunes = _authenticated_api(config)
+    song = _library_collection(api, "song",
+                               info.get("sub_id") or info["media_id"])
+    catalog_id = _library_catalog_id(song)
+    if not catalog_id:
+        raise RuntimeError(
+            "That Apple Music library track has no catalog match, so it "
+            "cannot be downloaded.")
+    storefront = info["storefront"] or _normalise_storefront(
+        getattr(api, "storefront", None), "us")
+    try:
+        catalog_song = _catalog_song(api, catalog_id)
+    except Exception:  # noqa: BLE001 - fall back to an iframe-free row
+        row = _placeholder_item(info["url"], "song")
+        row["url"] = f"https://music.apple.com/{storefront}/song/{catalog_id}"
+        return [row], row["title"]
+    item = _amp_track_item(catalog_song, catalog_id, storefront,
+                           _attr(catalog_song, "albumName"))
+    return [item], item["title"]
+
+
+def _library_collection_items(info, config, storefront="us"):
+    api, _itunes = _authenticated_api(config)
+    collection = _library_collection(api, info["media_type"], info["media_id"])
+    storefront = info["storefront"] or _normalise_storefront(
+        getattr(api, "storefront", None), storefront)
+    name = _attr(collection, "name")
+    items = []
+    for track in _relationships_tracks(collection):
+        catalog_id = _library_catalog_id(track)
+        if not catalog_id:
+            continue
+        items.append(_amp_track_item(track, catalog_id, storefront, name))
     return items
 
 
@@ -613,6 +814,8 @@ def _authenticated_api(config):
     except Exception as exc:  # noqa: BLE001 - expired or revoked token
         raise RuntimeError(
             f"Apple Music sign-in failed: {exc}") from exc
+    api.storefront = _normalise_storefront(
+        getattr(api, "storefront", None) or _config_storefront(config), "us")
     itunes_api = None
     try:
         itunes_api = appleutils.AppleMusicClientItunesApiUtils(
@@ -643,7 +846,40 @@ def _catalog_album(api, album_id):
         },
     )
     response.raise_for_status()
-    return response.json()["data"][0]
+    data = response.json().get("data") or []
+    if not data:
+        raise RuntimeError("Apple Music returned no album.")
+    return _complete_collection_tracks(api, data[0])
+
+
+def _complete_collection_tracks(api, collection):
+    """Follow a playlist/album track relationship's next links."""
+    relationships = collection.get("relationships") or {}
+    tracks_rel = relationships.get("tracks")
+    if not isinstance(tracks_rel, dict):
+        return collection
+    tracks = list(tracks_rel.get("data") or [])
+    next_uri = tracks_rel.get("next")
+    pages = 0
+    seen_next = set()
+    while next_uri and pages < 1000:
+        if next_uri in seen_next:
+            break
+        seen_next.add(next_uri)
+        pages += 1
+        try:
+            page = api.getextendedapidata(next_uri, limit=100)
+        except Exception as exc:  # noqa: BLE001 - keep tracks already found
+            _LOG.warning("Apple Music track paging stopped: %s", exc)
+            break
+        more = page.get("data") or []
+        if not more:
+            break
+        tracks.extend(more)
+        next_uri = page.get("next")
+    tracks_rel["data"] = tracks
+    tracks_rel.pop("next", None)
+    return collection
 
 
 def _relationships_tracks(collection):
@@ -651,9 +887,49 @@ def _relationships_tracks(collection):
             .get("tracks", {}).get("data", []) or [])
 
 
+def _collection_with_track_metadata(collection, old_track, new_track):
+    """A shallow collection copy whose track list holds *new_track*.
+
+    appleutils finds a playlist track by identity inside the collection's
+    track list. The backend fetches each track afresh for full metadata, so
+    the copy keeps that lookup working without mutating the collection.
+    """
+    if collection is None or old_track is new_track:
+        return collection
+    relationships = collection.get("relationships") or {}
+    tracks_rel = relationships.get("tracks")
+    if not isinstance(tracks_rel, dict):
+        return collection
+    old_id = old_track.get("id")
+    replaced = False
+    data = []
+    for entry in tracks_rel.get("data") or []:
+        if entry is old_track or (old_id and entry.get("id") == old_id):
+            data.append(new_track)
+            replaced = True
+        else:
+            data.append(entry)
+    if not replaced:
+        return collection
+    new_relationships = dict(relationships)
+    new_tracks_rel = dict(tracks_rel)
+    new_tracks_rel["data"] = data
+    new_relationships["tracks"] = new_tracks_rel
+    new_collection = dict(collection)
+    new_collection["relationships"] = new_relationships
+    return new_collection
+
+
 def _track_id(track):
     play_params = (track.get("attributes") or {}).get("playParams") or {}
-    return play_params.get("catalogId") or track.get("id")
+    catalog_id = play_params.get("catalogId")
+    if catalog_id:
+        return catalog_id
+    catalog = ((track.get("relationships") or {}).get("catalog") or {})
+    data = catalog.get("data") or []
+    if data and data[0].get("id"):
+        return data[0]["id"]
+    return track.get("id")
 
 
 def _attr(resource, name):
@@ -691,14 +967,37 @@ def _check_cancelled(cancel_event):
         raise RuntimeError("Cancelled.")
 
 
-def _download_stream(stream_url, decryption_key, out_path, cancel_event=None):
+_FFMPEG_DECRYPTION_KEYS_SUPPORT = None
+
+
+def _ffmpeg_supports_decryption_keys():
+    """Whether this ffmpeg accepts the CENC KID=KEY dictionary option."""
+    global _FFMPEG_DECRYPTION_KEYS_SUPPORT
+    if _FFMPEG_DECRYPTION_KEYS_SUPPORT is not None:
+        return _FFMPEG_DECRYPTION_KEYS_SUPPORT
+    try:
+        completed = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-h", "demuxer=mov"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        text = (completed.stdout or "") + (completed.stderr or "")
+        _FFMPEG_DECRYPTION_KEYS_SUPPORT = "-decryption_keys" in text
+    except Exception:  # noqa: BLE001 - an unknown ffmpeg is treated as old
+        _FFMPEG_DECRYPTION_KEYS_SUPPORT = False
+    return _FFMPEG_DECRYPTION_KEYS_SUPPORT
+
+
+def _download_stream(stream_url, decryption_key, out_path, cancel_event=None,
+                     decryption_kid=None):
     """Download, decrypt, and remux one Apple Music CENC stream to M4A.
 
     Apple's AAC stream is a fragmented MP4 served over HLS and encrypted
     with CENC (EXT-X-KEY METHOD=ISO-23001-7), so there is no AES-128 key for
     ffmpeg's HLS demuxer to apply. Instead yt-dlp's HLS downloader first
     assembles the encrypted fragments (init segment and byteranges) into one
-    MP4, then ffmpeg's MOV demuxer decrypts it with -decryption_key and
+    MP4, then ffmpeg's MOV demuxer decrypts it with a decryption key and
     remuxes it. Both tools ship with blindDL.
     """
     from yt_dlp import YoutubeDL
@@ -708,7 +1007,7 @@ def _download_stream(stream_url, decryption_key, out_path, cancel_event=None):
     encrypted_path = os.path.join(tmp_dir, "encrypted.mp4")
     try:
         _check_cancelled(cancel_event)
-        with YoutubeDL({
+        options = {
             "quiet": True,
             "no_warnings": True,
             "overwrites": True,
@@ -716,7 +1015,12 @@ def _download_stream(stream_url, decryption_key, out_path, cancel_event=None):
             "nopart": True,
             "allow_unplayable_formats": True,
             "concurrent_fragment_downloads": 8,
-        }) as ydl:
+        }
+        if cancel_event is not None:
+            options["progress_hooks"] = [
+                lambda _info: _check_cancelled(cancel_event)
+            ]
+        with YoutubeDL(options) as ydl:
             downloader = HlsFD(ydl, ydl.params)
             success, _ = downloader.download(
                 encrypted_path,
@@ -727,7 +1031,11 @@ def _download_stream(stream_url, decryption_key, out_path, cancel_event=None):
         _check_cancelled(cancel_event)
         command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
         if decryption_key:
-            command += ["-decryption_key", decryption_key]
+            if decryption_kid:
+                command += ["-decryption_keys",
+                            f"{decryption_kid}={decryption_key}"]
+            else:
+                command += ["-decryption_key", decryption_key]
         command += ["-i", encrypted_path, "-c", "copy", "-movflags",
                     "+faststart", out_path]
         _run_ffmpeg(
@@ -815,67 +1123,93 @@ def _download_song(api, itunes_api, metadata, playlist_metadata, target_dir,
                    cancel_event=None, audio_format="m4a"):
     """Download one song's HLS stream, decrypt it, tag it, and save it.
 
-    The stream always decrypts to an M4A first (that is what the Widevine
-    pipeline yields). With ``audio_format`` set to an MP3 variant the tagged
-    M4A is re-encoded through ffmpeg's LAME encoder and the M4A is removed.
+    Apple still serves legacy AAC through Widevine and also modern AAC/ALAC
+    through CENC. The backend tries modern AAC first, falls back to legacy
+    AAC, and uses the CENC KID=KEY form when ffmpeg supports it. The stream
+    always decrypts to an M4A first; with an MP3 format the tagged M4A is
+    re-encoded through ffmpeg's LAME encoder and the M4A is removed.
     """
     from musicdl.modules.utils import appleutils
 
-    _check_cancelled(cancel_event)
-    try:
-        item = appleutils.AppleMusicClientDownloadSongUtils.getdownloaditem(
-            song_metadata=metadata,
-            playlist_metadata=playlist_metadata,
-            codec=appleutils.SongCodec.AAC_LEGACY,
-            apple_music_api=api,
-            itunes_api=itunes_api,
-            use_wrapper=False,
-        )
-    except Exception as exc:  # noqa: BLE001 - surfaced to the queue
-        raise RuntimeError(
-            f"Could not prepare the Apple Music track: {exc}") from exc
-    stream = item.stream_info.audio_track if item.stream_info else None
-    if stream is None or not stream.stream_url:
-        raise RuntimeError("Apple Music returned no playable stream.")
-    decryption_key = (
-        item.decryption_key.audio_track.key
-        if item.decryption_key and item.decryption_key.audio_track else None
-    )
-    tags = item.media_tags
-    title = _attr(metadata, "name") or "Unknown title"
-    track_no = getattr(tags, "track", None) if tags is not None else None
-    if track_no:
-        title = f"{int(track_no):02d} {title}"
     output_format = (APPLE_OUTPUT_FORMATS.get(audio_format)
                      or APPLE_OUTPUT_FORMATS["m4a"])
-    out_path = _unique_out_path(os.path.join(
-        target_dir, f"{_safe_name(title)}.{output_format['ext']}"))
-    _check_cancelled(cancel_event)
-    if output_format["ext"] == "m4a":
-        _download_stream(stream.stream_url, decryption_key, out_path,
-                         cancel_event)
-        if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
-            raise RuntimeError("Apple Music produced an empty file.")
-        _write_tags(out_path, item)
-        _write_lrc(out_path, item)
-        return out_path
-    # MP3 output: decrypt and tag a temporary M4A, then re-encode it.
-    tmp_dir = tempfile.mkdtemp(prefix="blinddl-am-out-")
-    m4a_path = os.path.join(tmp_dir, "track.m4a")
-    try:
-        _download_stream(stream.stream_url, decryption_key, m4a_path,
-                         cancel_event)
-        if not os.path.isfile(m4a_path) or os.path.getsize(m4a_path) <= 0:
-            raise RuntimeError("Apple Music produced an empty file.")
-        _write_tags(m4a_path, item)
+    if audio_format == "alac":
+        codecs = [appleutils.SongCodec.ALAC]
+    else:
+        codecs = [appleutils.SongCodec.AAC, appleutils.SongCodec.AAC_LEGACY]
+    errors = []
+    for codec in codecs:
         _check_cancelled(cancel_event)
-        _convert_m4a_to_mp3(m4a_path, out_path, output_format)
-        if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
-            raise RuntimeError("Apple Music produced an empty MP3.")
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-    _write_lrc(out_path, item)
-    return out_path
+        out_path = None
+        try:
+            try:
+                item = appleutils.AppleMusicClientDownloadSongUtils.getdownloaditem(
+                    song_metadata=metadata,
+                    playlist_metadata=playlist_metadata,
+                    codec=codec,
+                    apple_music_api=api,
+                    itunes_api=itunes_api,
+                    use_wrapper=False,
+                )
+            except Exception as exc:  # noqa: BLE001 - surfaced to the queue
+                raise RuntimeError(
+                    f"Could not prepare the Apple Music track: {exc}") from exc
+            stream = item.stream_info.audio_track if item.stream_info else None
+            if stream is None or not stream.stream_url:
+                raise RuntimeError("Apple Music returned no playable stream.")
+            key_info = (item.decryption_key.audio_track
+                        if item.decryption_key else None)
+            decryption_key = getattr(key_info, "key", None)
+            decryption_kid = getattr(key_info, "kid", None)
+            if decryption_kid and not _ffmpeg_supports_decryption_keys():
+                raise RuntimeError(
+                    "This ffmpeg is too old to decrypt the modern Apple "
+                    "Music stream; update ffmpeg or use gamdl 5.")
+            tags = item.media_tags
+            title = _attr(metadata, "name") or "Unknown title"
+            track_no = getattr(tags, "track", None) if tags is not None else None
+            if track_no:
+                title = f"{int(track_no):02d} {title}"
+            out_path = _unique_out_path(os.path.join(
+                target_dir,
+                f"{_safe_name(title)}.{output_format['ext']}"))
+            _check_cancelled(cancel_event)
+            if output_format["ext"] == "m4a":
+                _download_stream(stream.stream_url, decryption_key, out_path,
+                                 cancel_event, decryption_kid=decryption_kid)
+                if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
+                    raise RuntimeError("Apple Music produced an empty file.")
+                _write_tags(out_path, item)
+                _write_lrc(out_path, item)
+                return out_path
+            # MP3 output: decrypt and tag a temporary M4A, then re-encode it.
+            tmp_dir = tempfile.mkdtemp(prefix="blinddl-am-out-")
+            m4a_path = os.path.join(tmp_dir, "track.m4a")
+            try:
+                _download_stream(stream.stream_url, decryption_key, m4a_path,
+                                 cancel_event, decryption_kid=decryption_kid)
+                if not os.path.isfile(m4a_path) or os.path.getsize(m4a_path) <= 0:
+                    raise RuntimeError("Apple Music produced an empty file.")
+                _write_tags(m4a_path, item)
+                _check_cancelled(cancel_event)
+                _convert_m4a_to_mp3(m4a_path, out_path, output_format)
+                if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
+                    raise RuntimeError("Apple Music produced an empty MP3.")
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            _write_lrc(out_path, item)
+            return out_path
+        except Exception as exc:  # noqa: BLE001 - try the next codec
+            if cancel_event is not None and cancel_event.is_set():
+                raise
+            errors.append(f"{codec.value}: {exc}")
+            if out_path and os.path.isfile(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+    raise RuntimeError(
+        "Could not download the Apple Music track: " + "; ".join(errors[-2:]))
 
 
 def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
@@ -893,37 +1227,51 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
     if media_type in _UNSUPPORTED_MEDIA_TYPES:
         raise RuntimeError(
             "blindDL supports Apple Music songs, albums, and playlists only.")
-    audio_format = (config or {}).get("apple_music_format", "m4a")
+    audio_format = str((config or {}).get("apple_music_format") or "m4a")
+    if audio_format not in APPLE_OUTPUT_FORMATS:
+        audio_format = "m4a"
     cookies_path = str((config or {}).get("apple_music_cookies") or "")
-    if cookies_path and os.path.isfile(cookies_path):
-        cookies = _cookies_from_file(cookies_path)
-        if not cookies.get("media-user-token"):
-            raise RuntimeError(
-                "Your Apple Music cookies file has no media-user-token. Export "
-                "fresh cookies while logged in at music.apple.com."
-            )
-    if audio_format == "m4a" and os.path.isfile(cookies_path):
+    cookies_misconfigured = bool(cookies_path) and not os.path.isfile(cookies_path)
+    if audio_format in ("m4a", "alac") and not cookies_misconfigured:
         from . import gamdl_backend
 
-        if gamdl_backend.available():
+        if gamdl_backend.available(config):
             return gamdl_backend.download(
                 url, out_dir, config, cancel_event=cancel_event
             )
 
     api, itunes_api = _authenticated_api(config)
+    if progress_cb is not None and (media_type == "song"
+                                    or info.get("sub_id")):
+        progress_cb(0, 1)
     if media_type == "song" or info.get("sub_id"):
         media_id = info["sub_id"] or info["media_id"]
+        if info.get("library"):
+            library_song = _library_collection(api, "song", media_id)
+            catalog_id = _library_catalog_id(library_song)
+            if not catalog_id:
+                raise RuntimeError(
+                    "That Apple Music library track has no catalog match, "
+                    "so it cannot be downloaded.")
+            media_id = catalog_id
         metadata = _catalog_song(api, media_id)
-        return _download_song(
+        result = _download_song(
             api, itunes_api, metadata, None, out_dir, cancel_event,
             audio_format=audio_format,
         )
-    if media_type == "album":
+        if progress_cb is not None:
+            progress_cb(1, 1)
+        return result
+    if info.get("library"):
+        collection = _library_collection(api, media_type, info["media_id"])
+        kind_name = "Album" if media_type == "album" else "Playlist"
+    elif media_type == "album":
         collection = _catalog_album(api, info["media_id"])
         kind_name = "Album"
     else:
-        collection = api.getplaylist(
-            info["media_id"], limit_tracks=300)["data"][0]
+        collection = _complete_collection_tracks(
+            api, api.getplaylist(
+                info["media_id"], limit_tracks=300)["data"][0])
         kind_name = "Playlist"
     tracks = _relationships_tracks(collection)
     if not tracks:
@@ -932,19 +1280,39 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
         _attr(collection, "name") or kind_name))
     os.makedirs(target_dir, exist_ok=True)
     downloaded = 0
+    errors = []
+    total_tracks = len(tracks)
     for track in tracks:
         _check_cancelled(cancel_event)
-        catalog_id = _track_id(track)
+        catalog_id = (_library_catalog_id(track) if info.get("library")
+                      else _track_id(track))
         if not catalog_id:
             # A track without a catalog id cannot be fetched; skipping it
             # must not abort the rest of the album/playlist.
+            _LOG.warning("Skipping Apple Music track with no catalog id")
             continue
-        metadata = _catalog_song(api, catalog_id)
-        _download_song(api, itunes_api, metadata, collection, target_dir,
-                       cancel_event, audio_format=audio_format)
-        downloaded += 1
+        try:
+            metadata = _catalog_song(api, catalog_id)
+            playlist_metadata = _collection_with_track_metadata(
+                collection, track, metadata)
+            _download_song(api, itunes_api, metadata, playlist_metadata,
+                           target_dir, cancel_event,
+                           audio_format=audio_format)
+            downloaded += 1
+            if progress_cb is not None:
+                progress_cb(downloaded, total_tracks)
+        except Exception as exc:  # noqa: BLE001 - one bad track must not stop all
+            if cancel_event is not None and cancel_event.is_set():
+                raise
+            _LOG.warning("Apple Music track %s failed: %s", catalog_id, exc)
+            errors.append(str(exc))
     if not downloaded:
-        raise RuntimeError(f"The Apple Music {kind_name.lower()} has no tracks.")
+        detail = errors[-1] if errors else "no track had a catalog id"
+        raise RuntimeError(
+            f"Could not download any track from the Apple Music "
+            f"{kind_name.lower()}: {detail}")
+    if progress_cb is not None:
+        progress_cb(total_tracks, total_tracks)
     return target_dir
 
 

@@ -273,10 +273,14 @@ DEFAULTS = {
     # logged in at music.apple.com. Empty = Apple Music downloads are
     # unavailable, though search and URL resolution still work.
     "apple_music_cookies": "",
-    # What Apple Music downloads are saved as: "m4a" keeps Apple's AAC, the
-    # "mp3_*" values re-encode it through LAME (V0 and V2 are VBR quality
-    # settings, mp3_320 a constant bitrate).
+    # What Apple Music downloads are saved as: "m4a" keeps Apple's AAC,
+    # "alac" asks for lossless ALAC in an M4A container, and the "mp3_*"
+    # values re-encode through LAME (V0 and V2 are VBR quality settings,
+    # mp3_320 a constant bitrate).
     "apple_music_format": "m4a",
+    # Two-letter Apple Music storefront used for searches and links without
+    # a country code. Links that name their own storefront keep it.
+    "apple_music_storefront": "us",
     # Whether blindDL has already offered to open torrent files and magnet
     # links. The offer is made once, with "Don't ask again" already ticked,
     # so saying no is the end of it; the Torrents settings page keeps a

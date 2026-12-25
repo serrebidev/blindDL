@@ -16,6 +16,8 @@ import base64
 import datetime
 import requests
 import subprocess
+import threading
+import time
 import urllib.parse
 from enum import Enum
 from typing import Any
@@ -26,7 +28,9 @@ from xml.etree import ElementTree
 from dataclasses import dataclass
 from platformdirs import user_log_dir
 from pywidevine import PSSH, Cdm, Device
+from requests.adapters import HTTPAdapter
 from urllib.parse import parse_qs, urlparse
+from urllib3.util.retry import Retry
 from .misc import safeextractfromdict, resp2json
 from pywidevine.license_protocol_pb2 import WidevinePsshData
 from .cmd import NM3U8DLREDownloadCommand, MP4BoxAddCommand, FFmpegDecryptRemuxCommand, AmdecryptCommand, Mp4DecryptCommand
@@ -76,6 +80,81 @@ STOREFRONT_IDS = {
     "SL": "143600-2,32", "SN": "143535-2,32", "SR": "143554-2,32", "ST": "143598-2,32", "SV": "143506-28,32", "SZ": "143602-2,32", "TC": "143552-2,32", "TD": "143581-2,32", "TH": "143475-2,32", "TJ": "143603-2,32", "TM": "143604-2,32", "TN": "143536-2,32", "TR": "143480-2,32", "TT": "143551-2,32", "TW": "143470-18,32", "TZ": "143572-2,32",
     "UA": "143492-2,32", "UG": "143537-2,32", "US": "143441-1,32", "UY": "143514-2,32", "UZ": "143566-2,32", "VC": "143550-2,32", "VE": "143502-28,32", "VG": "143543-2,32", "VN": "143471-2,32", "YE": "143571-2,32", "ZA": "143472-2,32", "ZW": "143605-2,32",
 }
+
+
+'''HTTP and developer token helpers'''
+_DEFAULT_REQUEST_TIMEOUT = 30
+_TOKEN_REFRESH_MARGIN = 24 * 60 * 60
+_DEVELOPER_TOKEN_CACHE = {"token": None, "expires_at": 0.0}
+_DEVELOPER_TOKEN_LOCK = threading.Lock()
+
+
+def _decode_developer_token(token):
+    try:
+        payload = str(token).split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        return json.loads(base64.urlsafe_b64decode(payload))
+    except Exception:
+        return {}
+
+
+def _developer_token_is_usable(token, now=None):
+    if not token:
+        return False
+    expires_at = _decode_developer_token(token).get("exp")
+    if not isinstance(expires_at, (int, float)):
+        return True
+    return expires_at > (time.time() if now is None else now) + _TOKEN_REFRESH_MARGIN
+
+
+def _select_developer_token(text):
+    tokens = re.findall(
+        r'"(eyJ[A-Za-z0-9\-_]+\.eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)"',
+        text,
+    )
+    if not tokens:
+        return None
+    return max(
+        tokens,
+        key=lambda token: _decode_developer_token(token).get("exp", 0) or 0,
+    )
+
+
+def _request_options(request_overrides, timeout=_DEFAULT_REQUEST_TIMEOUT):
+    options = dict(request_overrides or {})
+    options.setdefault("timeout", timeout)
+    return options
+
+
+class _AppleMusicSession(requests.Session):
+    """Session with retries, timeouts and one automatic token refresh."""
+
+    def __init__(self, api):
+        super().__init__()
+        self._api = api
+        retry = Retry(
+            total=3, connect=3, read=3, status=3, backoff_factor=0.5,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=frozenset(["GET", "HEAD"]),
+            respect_retry_after_header=True,
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        self.mount("https://", adapter)
+        self.mount("http://", adapter)
+
+    def request(self, method, url, **kwargs):
+        kwargs.setdefault("timeout", _DEFAULT_REQUEST_TIMEOUT)
+        response = super().request(method, url, **kwargs)
+        if response.status_code != 401 or getattr(self._api, "_refreshing_token", False):
+            return response
+        try:
+            self._api.refresh_token()
+        except Exception:
+            return response
+        headers = dict(kwargs.get("headers") or {})
+        headers["authorization"] = f"Bearer {self._api.token}"
+        kwargs["headers"] = headers
+        return super().request(method, url, **kwargs)
 
 
 '''CoverFormat'''
@@ -339,24 +418,51 @@ class AppleMusicClientAPIUtils:
     def initialize(self, request_overrides: dict = None) -> None:
         request_overrides = dict(request_overrides or {})
         self.initializeclient(); self.initializetoken(request_overrides=request_overrides); self.initializeaccountinfo(request_overrides=request_overrides)
-    '''initializeclient'''
+        '''initializeclient'''
     def initializeclient(self) -> None:
-        self.client = requests.Session()
+        self.client = _AppleMusicSession(self)
         self.client.headers.update({
             "accept": "*/*", "accept-language": "en-US", "origin": APPLE_MUSIC_HOMEPAGE_URL, "priority": "u=1, i", "referer": APPLE_MUSIC_HOMEPAGE_URL, "sec-ch-ua": '"Google Chrome";v="137", "Chromium";v="137", "Not/A)Brand";v="24"', "sec-ch-ua-mobile": "?0", 
             "sec-ch-ua-platform": '"Windows"', "sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-site", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
         })
     '''gettoken'''
-    def gettoken(self, request_overrides: dict = None) -> str:
-        request_overrides = dict(request_overrides or {})
-        (resp := self.client.get(APPLE_MUSIC_HOMEPAGE_URL, params={"l": self.language}, allow_redirects=True, **request_overrides)).raise_for_status()
-        if not (index_js_uri_match := re.search(r"/(assets/index[~-][^/\"]+\.js)", resp.text)): raise Exception("index.js URI not found in Apple Music homepage")
-        (resp := self.client.get(f"{APPLE_MUSIC_HOMEPAGE_URL}/{index_js_uri_match.group(1)}", params={"l": self.language}, allow_redirects=True, **request_overrides)).raise_for_status()
-        if not (token_match := re.search(r'"(eyJ[A-Za-z0-9\-_]+\.eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)"', resp.text)): raise Exception("Token not found in index.js page")
-        return token_match.group(1)
+    def gettoken(self, request_overrides: dict = None, force: bool = False) -> str:
+        if (not force) and _developer_token_is_usable(_DEVELOPER_TOKEN_CACHE["token"]):
+            return _DEVELOPER_TOKEN_CACHE["token"]
+        with _DEVELOPER_TOKEN_LOCK:
+            if (not force) and _developer_token_is_usable(_DEVELOPER_TOKEN_CACHE["token"]):
+                return _DEVELOPER_TOKEN_CACHE["token"]
+            self._refreshing_token = True
+            try:
+                options = _request_options(request_overrides)
+                options["params"] = {"l": self.language}
+                options["allow_redirects"] = True
+                (resp := self.client.get(APPLE_MUSIC_HOMEPAGE_URL, **options)).raise_for_status()
+                if not (index_js_uri_match := re.search(r"/(assets/index[~-][^/\"]+\.js)", resp.text)):
+                    raise Exception("index.js URI not found in Apple Music homepage")
+                options = _request_options(request_overrides)
+                options["params"] = {"l": self.language}
+                options["allow_redirects"] = True
+                (resp := self.client.get(f"{APPLE_MUSIC_HOMEPAGE_URL}/{index_js_uri_match.group(1)}", **options)).raise_for_status()
+            finally:
+                self._refreshing_token = False
+            token = _select_developer_token(resp.text)
+            if not token:
+                raise Exception("Token not found in index.js page")
+            expires_at = _decode_developer_token(token).get("exp") or 0
+            _DEVELOPER_TOKEN_CACHE["token"] = token
+            _DEVELOPER_TOKEN_CACHE["expires_at"] = expires_at
+            return token
+    '''refresh_token'''
+    def refresh_token(self, request_overrides: dict = None) -> str:
+        self.token = self.gettoken(request_overrides=request_overrides, force=True)
+        self.client.headers.update({"authorization": f"Bearer {self.token}"})
+        return self.token
     '''initializetoken'''
     def initializetoken(self, request_overrides: dict = None) -> None:
         request_overrides = request_overrides or {}
+        if self.token and not _developer_token_is_usable(self.token):
+            self.token = None
         self.token = self.token or self.gettoken(request_overrides=request_overrides)
         self.client.headers.update({"authorization": f"Bearer {self.token}"})
     '''initializeaccountinfo'''
@@ -433,12 +539,14 @@ class AppleMusicClientAPIUtils:
         return extended_api_data
     '''getwebplayback'''
     def getwebplayback(self, track_id: str, request_overrides: dict = None) -> dict:
-        (resp := self.client.post(WEBPLAYBACK_API_URL, json={"salableAdamId": track_id, "language": self.language}, allow_redirects=True, **(request_overrides or {}))).raise_for_status()
+        options = {"json": {"salableAdamId": track_id, "language": self.language}, "allow_redirects": True, **_request_options(request_overrides)}
+        (resp := self.client.post(WEBPLAYBACK_API_URL, **options)).raise_for_status()
         if not ("songList" in (webplayback := resp2json(resp=resp))): raise Exception("Error getting webplayback: ", resp.text)
         return webplayback
     '''getlicenseexchange'''
     def getlicenseexchange(self, track_id: str, track_uri: str, challenge: str, key_system: str = "com.widevine.alpha", request_overrides: dict = None) -> dict:
-        (resp := self.client.post(LICENSE_API_URL, json={"challenge": challenge, "key-system": key_system, "uri": track_uri, "adamId": track_id, "isLibrary": False, "user-initiated": True}, allow_redirects=True, **(request_overrides or {}))).raise_for_status()
+        options = {"json": {"challenge": challenge, "key-system": key_system, "uri": track_uri, "adamId": track_id, "isLibrary": False, "user-initiated": True}, "allow_redirects": True, **_request_options(request_overrides)}
+        (resp := self.client.post(LICENSE_API_URL, **options)).raise_for_status()
         if not ("license" in (license_exchange := resp2json(resp=resp))): raise Exception("Error getting license exchange: ", resp.text)
         return license_exchange
 
@@ -539,7 +647,7 @@ class AppleMusicClientDownloadSongUtils:
     @staticmethod
     def getextratags(song_metadata: dict, request_overrides: dict = None) -> dict:
         if not (previews := safeextractfromdict(song_metadata, ['attributes', 'previews'], []) or []): return {}
-        preview_response = requests.get(previews[0]["url"], **dict(request_overrides or {}))
+        preview_response = requests.get(previews[0]["url"], **_request_options(request_overrides))
         preview_tags = dict(MP4(io.BytesIO(preview_response.content)).tags)
         return preview_tags
     '''getplaylisttags'''
@@ -552,7 +660,7 @@ class AppleMusicClientDownloadSongUtils:
     def getstreaminfolegacy(webplayback: dict, codec: SongCodec, request_overrides: dict = None) -> StreamInfoAv:
         flavor = "32:ctrp64" if codec == SongCodec.AAC_HE_LEGACY else "28:ctrp256"
         (stream_info := StreamInfo()).stream_url = next(i for i in webplayback["songList"][0]["assets"] if i["flavor"] == flavor)["URL"]
-        stream_info.widevine_pssh = m3u8.loads(requests.get(stream_info.stream_url, **dict(request_overrides or {})).text).keys[0].uri
+        stream_info.widevine_pssh = m3u8.loads(requests.get(stream_info.stream_url, **_request_options(request_overrides)).text).keys[0].uri
         stream_info_av = StreamInfoAv(media_id=webplayback["songList"][0]["songId"], audio_track=stream_info, file_format=MediaFileFormat.M4A)
         return stream_info_av
     '''getdecryptionkeylegacy'''
@@ -615,7 +723,7 @@ class AppleMusicClientDownloadSongUtils:
     def getstreaminfo(song_metadata: dict, codec: SongCodec, request_overrides: dict = None) -> StreamInfoAv | None:
         request_overrides = dict(request_overrides or {})
         if not (m3u8_master_url := safeextractfromdict(song_metadata, ['attributes', 'extendedAssetUrls', 'enhancedHls'], None)): return None
-        m3u8_master_data = m3u8.loads(requests.get(m3u8_master_url, **request_overrides).text).data
+        m3u8_master_data = m3u8.loads(requests.get(m3u8_master_url, **_request_options(request_overrides)).text).data
         if (playlist := AppleMusicClientDownloadSongUtils.getplaylistfromcodec(m3u8_master_data, codec)) is None: return None
         (stream_info := StreamInfo()).stream_url = (f"{str(m3u8_master_url).rpartition('/')[0]}/{playlist['uri']}")
         stream_info.codec = playlist["stream_info"]["codecs"]; is_mp4 = any(stream_info.codec.startswith(codec) for codec in MP4_FORMAT_CODECS)
@@ -626,7 +734,7 @@ class AppleMusicClientDownloadSongUtils:
             stream_info.playready_pssh = AppleMusicClientDownloadSongUtils.getdrmurifromsessionkey(session_key_metadata, drm_ids, "com.microsoft.playready")
             stream_info.fairplay_key = AppleMusicClientDownloadSongUtils.getdrmurifromsessionkey(session_key_metadata, drm_ids, "com.apple.streamingkeydelivery")
         else:
-            m3u8_obj = m3u8.loads(requests.get(stream_info.stream_url, **request_overrides).text)
+            m3u8_obj = m3u8.loads(requests.get(stream_info.stream_url, **_request_options(request_overrides)).text)
             stream_info.widevine_pssh = AppleMusicClientDownloadSongUtils.getdrmurifromm3u8keys(m3u8_obj, "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
             stream_info.playready_pssh = AppleMusicClientDownloadSongUtils.getdrmurifromm3u8keys(m3u8_obj, "com.microsoft.playready")
             stream_info.fairplay_key = AppleMusicClientDownloadSongUtils.getdrmurifromm3u8keys(m3u8_obj, "com.apple.streamingkeydelivery")

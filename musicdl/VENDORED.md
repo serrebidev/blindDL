@@ -34,5 +34,9 @@ for its token pool and answers with no results when that pool is unreachable.
 ## Local fixes
 
 The Qingting/Ximalaya search-type fix and the Node.js lookup fix are upstream
-now. Still local: a single-thread search path in `sources/base.py`, and silent
-logging now closes each appended log file, preventing file-handle leaks.
+now. Still local: a single-thread search path in `sources/base.py`, silent
+logging now closes each appended log file, preventing file-handle leaks, and
+`modules/utils/appleutils.py` adds a cached developer token that picks the
+newest JWT, refreshes on HTTP 401, retries throttled GETs, and sets request
+timeouts. The Apple Music backend also follows playlist/album pagination and
+tries modern AAC before legacy AAC.

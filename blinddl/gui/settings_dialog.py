@@ -66,6 +66,7 @@ VIDEO_FORMATS = [value for _label, value in VIDEO_FORMAT_CHOICES]
 # ffmpeg. V0 and V2 are LAME's VBR quality settings, 320k a constant bitrate.
 APPLE_FORMAT_CHOICES = [
     ("M4A (AAC, original)", "m4a"),
+    ("ALAC (lossless, .m4a)", "alac"),
     ("MP3 V0 (~245 kbps)", "mp3_v0"),
     ("MP3 V2 (~190 kbps)", "mp3_v2"),
     ("MP3 320 kbps", "mp3_320"),
@@ -1342,10 +1343,23 @@ class SettingsDialog(wx.Dialog):
             "Apple Music output format",
         )
         self.am_format_choice.SetHelpText(
-            "M4A keeps Apple's AAC untouched. MP3 re-encodes it through "
-            "LAME; V0 is roughly the same bitrate as the original."
+            "M4A keeps Apple's AAC untouched. ALAC asks for lossless audio "
+            "in an M4A container. MP3 re-encodes it through LAME; V0 is "
+            "roughly the same bitrate as the original."
         )
         _row(sizer, am_format_label, self.am_format_choice)
+
+        am_storefront_label = wx.StaticText(page, label="Store&front:")
+        self.am_storefront_text = wx.TextCtrl(
+            page, value=config.get("apple_music_storefront", "us"),
+            size=(50, -1),
+        )
+        self.am_storefront_text.SetName("Apple Music storefront")
+        self.am_storefront_text.SetHelpText(
+            "Two-letter country code, such as us, gb, or de, used for "
+            "searches and links that have no country code."
+        )
+        _row(sizer, am_storefront_label, self.am_storefront_text)
 
         sizer.Add(self._heading(page, "YouTube"), 0, wx.TOP | wx.LEFT, 12)
         self.youtube_btn = wx.Button(page, label=self._youtube_label())
@@ -1821,6 +1835,11 @@ class SettingsDialog(wx.Dialog):
         self.config["apple_music_format"] = APPLE_FORMAT_CHOICES[
             self.am_format_choice.GetSelection()
         ][1]
+        storefront = self.am_storefront_text.GetValue().strip().lower()
+        if not (len(storefront) == 2 and storefront.isalpha()
+                and storefront.isascii()):
+            storefront = "us"
+        self.config["apple_music_storefront"] = storefront
         self.config["annas_archive_key"] = self.annas_text.GetValue().strip()
         self.config.save()
 
