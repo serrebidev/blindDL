@@ -682,12 +682,20 @@ class AppleMusicBrowseTests(unittest.TestCase):
 
 
 class AppleMusicFixTests(unittest.TestCase):
-    def test_parse_countryless_url_has_no_storefront(self):
+    def test_parse_countryless_url_has_default_storefront(self):
         info = applemusic_backend.parse_apple_url(
             "https://music.apple.com/album/x/123")
-        self.assertIsNone(info["storefront"])
+        self.assertEqual(info["storefront"], "us")
         self.assertEqual(info["media_id"], "123")
         self.assertFalse(info["library"])
+        self.assertEqual(
+            applemusic_backend._storefront_for(
+                info, {"apple_music_storefront": "gb"}), "gb")
+        explicit = applemusic_backend.parse_apple_url(
+            "https://music.apple.com/ca/album/x/123")
+        self.assertEqual(
+            applemusic_backend._storefront_for(
+                explicit, {"apple_music_storefront": "gb"}), "ca")
 
     def test_parse_beta_and_classical_hosts(self):
         for host in ("beta.music.apple.com", "classical.music.apple.com"):

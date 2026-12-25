@@ -109,6 +109,28 @@ def _config_storefront(config):
     return _normalise_storefront((config or {}).get("apple_music_storefront"), "us")
 
 
+def _url_has_explicit_storefront(url):
+    parsed = urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    parts = [p for p in (parsed.path or "").strip("/").split("/") if p]
+    if host == "itunes.apple.com":
+        return (len(parts) >= 3
+                and bool(re.fullmatch(r"[a-z]{2}", parts[0], re.IGNORECASE)))
+    if parts and re.fullmatch(r"[a-z]{2}", parts[0], re.IGNORECASE):
+        rest = parts[1].lower() if len(parts) > 1 else ""
+        return rest in _MEDIA_TYPE_MAP or rest == "library"
+    return False
+
+
+def _storefront_for(info, config=None):
+    """Storefront for a parsed link, honouring the configured default."""
+    storefront = info.get("storefront") or "us"
+    configured = str((config or {}).get("apple_music_storefront") or "").strip()
+    if configured and not _url_has_explicit_storefront(info.get("url")):
+        storefront = _config_storefront(config)
+    return _normalise_storefront(storefront)
+
+
 def _amp_artwork_url(artwork, size=600):
     template = str((artwork or {}).get("url") or "")
     if not template:
@@ -194,7 +216,7 @@ def parse_apple_url(url):
     if media_type is None:
         return None
     return {
-        "storefront": _normalise_storefront(storefront, None) if storefront else None,
+        "storefront": _normalise_storefront(storefront, "us"),
         "media_type": media_type,
         "media_id": media_id,
         "sub_id": sub_id,
@@ -465,7 +487,7 @@ def _collection_items(info, url, config=None):
     back to an empty list when the link cannot be resolved, and the caller
     then returns a single placeholder item.
     """
-    storefront = info["storefront"] or _config_storefront(config)
+    storefront = _storefront_for(info, config)
     items, _title = album_items(info["media_id"], storefront)
     return items
 
@@ -589,7 +611,7 @@ def extract_flat(url, config=None):
     if media_type in _UNSUPPORTED_MEDIA_TYPES:
         raise RuntimeError(
             "blindDL supports Apple Music songs, albums, and playlists only.")
-    storefront = info["storefront"] or _config_storefront(config)
+    storefront = _storefront_for(info, config)
     if info.get("library"):
         if media_type == "song" or info.get("sub_id"):
             items, title = _library_song_items(info, config)
@@ -635,7 +657,7 @@ def _catalog_collection_items(info, config=None):
     ``pl.*`` and unknown to it). Returns [] when the link cannot be
     resolved, so the caller can fall back to a placeholder item.
     """
-    storefront = info["storefront"] or _config_storefront(config)
+    storefront = _storefront_for(info, config)
     try:
         api = _anonymous_api(storefront)
     except Exception:  # noqa: BLE001 - network/token failure
@@ -729,8 +751,7 @@ def _library_song_items(info, config):
         raise RuntimeError(
             "That Apple Music library track has no catalog match, so it "
             "cannot be downloaded.")
-    storefront = info["storefront"] or _normalise_storefront(
-        getattr(api, "storefront", None), "us")
+    storefront = _storefront_for(info, config)
     try:
         catalog_song = _catalog_song(api, catalog_id)
     except Exception:  # noqa: BLE001 - fall back to an iframe-free row
@@ -745,8 +766,7 @@ def _library_song_items(info, config):
 def _library_collection_items(info, config, storefront="us"):
     api, _itunes = _authenticated_api(config)
     collection = _library_collection(api, info["media_type"], info["media_id"])
-    storefront = info["storefront"] or _normalise_storefront(
-        getattr(api, "storefront", None), storefront)
+    storefront = _storefront_for(info, config)
     name = _attr(collection, "name")
     items = []
     for track in _relationships_tracks(collection):
