@@ -10,7 +10,7 @@ from unittest import mock
 
 from defusedxml.common import EntitiesForbidden
 
-from blinddl import annas_backend, book_backend, search_order
+from blinddl import book_backend, libgen_backend, search_order
 
 
 class _Response:
@@ -222,84 +222,30 @@ class StandardEbooksTests(unittest.TestCase):
                 book_backend.search_standard_ebooks("test")
 
 
-class AnnasArchiveTests(unittest.TestCase):
-    ROW = (
-        '<a href="/md5/f8e1b8738bc552abe59a5b99e316b19b" class="custom-a '
-        'font-semibold text-lg leading-[1.2]">Moby Dick</a>'
-        '<a href="/search?q=Herman Melville" class="custom-a">'
-        '<span class="icon-[mdi--user-edit] text-base"></span> '
-        'Herman Melville</a>'
-        '<a href="/search?q=Acheron Press" class="custom-a">'
-        '<span class="icon-[mdi--company] text-base"></span> '
-        'Acheron Press, 2012</a>'
-        '<div class="text-gray-800 font-semibold text-sm leading-[1.2] mt-2">'
-        'English [en] · MOBI · 1.7MB · 2012 · '
-        '\U0001F680/lgli/upload/zlib · </div>'
-    )
-
-    def test_a_result_row_yields_md5_title_author_format_and_size(self):
-        rows = annas_backend._parse_rows(self.ROW, "annas-archive.gl")
-
-        self.assertEqual(len(rows), 1)
-        row = rows[0]
-        self.assertEqual(row["md5"], "f8e1b8738bc552abe59a5b99e316b19b")
-        self.assertEqual(row["title"], "Moby Dick")
-        self.assertEqual(row["author"], "Herman Melville")
-        self.assertEqual(row["format"], "MOBI")
-        self.assertEqual(row["year"], "2012")
-        self.assertAlmostEqual(row["size_bytes"], int(1.7 * 1024 ** 2))
-        self.assertTrue(row["on_libgen"])
-
-    def test_records_libgen_can_serve_are_listed_first(self):
-        rows = [
-            {"md5": "a" * 32, "title": "Zlib only", "author": "",
-             "on_libgen": False},
-            {"md5": "b" * 32, "title": "On LibGen", "author": "",
-             "on_libgen": True},
-        ]
-        with mock.patch.object(annas_backend, "search", return_value=rows):
-            items = book_backend.search_annas("moby dick")
-
-        self.assertEqual([item["title"] for item in items],
-                         ["On LibGen", "Zlib only"])
-
-    def test_a_membership_key_is_tried_before_libgen(self):
-        with (mock.patch.object(annas_backend, "_member_download_url",
-                                return_value="https://fast/book.epub") as member,
-              mock.patch.object(annas_backend, "libgen_download_url") as libgen):
-            url = annas_backend.resolve_download("a" * 32, member_key="key")
-
-        self.assertEqual(url, "https://fast/book.epub")
-        member.assert_called_once()
-        libgen.assert_not_called()
-
-    def test_without_a_key_the_libgen_mirrors_answer(self):
-        with (mock.patch.object(annas_backend, "_member_download_url") as member,
-              mock.patch.object(annas_backend, "libgen_download_url",
-                                return_value="https://libgen.li/get.php?x")):
-            url = annas_backend.resolve_download("a" * 32)
-
-        self.assertEqual(url, "https://libgen.li/get.php?x")
-        member.assert_not_called()
-
-    def test_a_record_no_mirror_carries_explains_the_next_step(self):
-        with mock.patch.object(annas_backend, "libgen_download_url",
-                               return_value=""):
-            with self.assertRaises(RuntimeError) as caught:
-                annas_backend.resolve_download("a" * 32)
-
-        self.assertIn("Control C", str(caught.exception))
-
+class LibGenBackendTests(unittest.TestCase):
     def test_libgen_keyed_link_is_pulled_out_of_the_ads_page(self):
         md5 = "f8e1b8738bc552abe59a5b99e316b19b"
         page = (f'<a href="setlang.php?md5={md5}&lang=ru">ru</a>'
                 f'<a href="get.php?md5={md5}&key=TESTKEY">GET</a>')
-        with mock.patch.object(annas_backend, "_get",
+        with mock.patch.object(libgen_backend, "_get",
                                return_value=_Response(text=page)):
-            url = annas_backend.libgen_download_url(md5)
+            url = libgen_backend.libgen_download_url(md5)
 
         self.assertEqual(
             url, f"https://libgen.li/get.php?md5={md5}&key=TESTKEY")
+
+    def test_annas_archive_is_not_a_source_any_more(self):
+        # It shut down in December 2026; it must not be listed, offered in
+        # the sources dialog, or searched, and asking for it by name asks
+        # nothing.
+        self.assertNotIn("Anna's Archive", book_backend.ALL_SOURCES)
+        self.assertNotIn("Anna's Archive", book_backend.sources_by_label())
+        self.assertNotIn("Anna's Archive",
+                         book_backend.enabled_sources([]))
+        _items, answered, asked = book_backend.search(
+            "moby dick", sources=["Anna's Archive"])
+        self.assertEqual(asked, [])
+        self.assertEqual(answered, [])
 
 
 class LibGenSourceTests(unittest.TestCase):
@@ -332,7 +278,7 @@ class LibGenSourceTests(unittest.TestCase):
 
     def test_search_tries_the_next_mirror_when_one_fails(self):
         with mock.patch.object(
-                annas_backend, "_get",
+                libgen_backend, "_get",
                 side_effect=[RuntimeError("down"),
                              _Response(text=self.PAGE)]) as get:
             items = book_backend.search_libgen("dune")
@@ -344,7 +290,7 @@ class LibGenSourceTests(unittest.TestCase):
         item = {"source": book_backend.SOURCE_LIBGEN, "md5": "a" * 32,
                 "format": "EPUB", "size_bytes": 10}
         with mock.patch.object(
-                annas_backend, "libgen_download_url",
+                libgen_backend, "libgen_download_url",
                 return_value="https://libgen.li/get.php?key=1") as resolve:
             url, book_format, size = book_backend._resolve(item)
 
@@ -374,7 +320,7 @@ class MotwSourceTests(unittest.TestCase):
 
     def test_search_maps_the_api_items(self):
         with mock.patch.object(
-                annas_backend, "_get",
+                libgen_backend, "_get",
                 return_value=_Response(payload={"_items": [self.ENTRY]})):
             items = book_backend.search_motw("moby dick")
 
@@ -452,21 +398,24 @@ class DownloadTests(unittest.TestCase):
             books = os.path.join(folder, book_backend.BOOK_SUBFOLDER)
             self.assertEqual(os.listdir(books), [])
 
-    def test_an_annas_archive_row_resolves_through_the_cascade(self):
-        item = self._item(source=book_backend.SOURCE_ANNAS,
+    def test_a_saved_annas_archive_row_resolves_through_libgen(self):
+        # Rows saved by an older blindDL carry Anna's Archive as their
+        # source. The source is gone, but the row is an MD5-addressed
+        # LibGen file, so it still downloads instead of failing.
+        item = self._item(source="Anna's Archive",
                           download_url="", md5="a" * 32, format="MOBI")
         response = _Response(content=b"BOOKMOBI-data")
         with tempfile.TemporaryDirectory() as folder:
-            with (mock.patch.object(annas_backend, "resolve_download",
-                                    return_value="https://libgen/get") as resolve,
+            with (mock.patch.object(
+                    libgen_backend, "libgen_download_url",
+                    return_value="https://libgen/get") as resolve,
                   mock.patch.object(book_backend, "_open_stream",
                                     return_value=response)):
-                path = book_backend.download(
-                    item, folder, config={"annas_archive_key": "key"})
+                path = book_backend.download(item, folder)
 
             self.assertTrue(path.endswith(".mobi"))
             self.assertTrue(os.path.isfile(path))
-        self.assertEqual(resolve.call_args.kwargs["member_key"], "key")
+        resolve.assert_called_once_with("a" * 32)
 
 
 class SearchTests(unittest.TestCase):
@@ -535,9 +484,9 @@ class SearchTests(unittest.TestCase):
 class SourceListTests(unittest.TestCase):
     def test_switched_off_libraries_are_left_out(self):
         enabled = book_backend.enabled_sources(
-            [book_backend.SOURCE_ANNAS, book_backend.SOURCE_ARCHIVE])
+            [book_backend.SOURCE_LIBGEN, book_backend.SOURCE_ARCHIVE])
 
-        self.assertNotIn(book_backend.SOURCE_ANNAS, enabled)
+        self.assertNotIn(book_backend.SOURCE_LIBGEN, enabled)
         self.assertNotIn(book_backend.SOURCE_ARCHIVE, enabled)
         self.assertIn(book_backend.SOURCE_GUTENBERG, enabled)
 

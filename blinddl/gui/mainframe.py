@@ -733,6 +733,23 @@ class MainFrame(wx.Frame):
     def _on_item_update(self, item):
         if self._closing:
             return
+        # The finish (or failure) is announced first, before any list or
+        # library work. Moving a row into the finished section rebuilds
+        # both lists row by row, and refreshing the Library rescans it from
+        # disk; with either done first, the status bar -- the one thing
+        # that says the download ended -- waited on all of it, and the
+        # "Finished" message arrived long after the download itself had.
+        refresh_library = False
+        if item.status == STATUS_DONE and item.resumed_seed:
+            item.resumed_seed = False
+        elif item.status == STATUS_DONE:
+            refresh_library = (
+                self.notebook.GetSelection() == TAB_LIBRARY)
+            self.announce(f"Finished: {item.title}")
+            self.sounds.report(failed=False)
+        elif item.status == STATUS_ERROR:
+            self.announce(f"Download failed: {item.title}. {item.error}")
+            self.sounds.report(failed=True)
         # A notification can arrive after its row was removed; drawing it then
         # would put back a row that no command can act on.
         if self.queue._find(item.id) is not None:
@@ -744,7 +761,7 @@ class MainFrame(wx.Frame):
             # as a burst, and each clear-out rewrites the whole queue file,
             # waits for the disk, and rebuilds both lists row by row -- so
             # the burst is collapsed into one pass. What is spoken about the
-            # download is said below, at once, either way.
+            # download was said above, at once, either way.
             self._schedule_auto_clear()
         counts = self.queue.counts()
         if counts != self._last_counts:
@@ -755,16 +772,8 @@ class MainFrame(wx.Frame):
                 f"{failed} failed/cancelled",
                 1,
             )
-        if item.status == STATUS_DONE and item.resumed_seed:
-            item.resumed_seed = False
-        elif item.status == STATUS_DONE:
-            if self.notebook.GetSelection() == TAB_LIBRARY:
-                self.library_panel.refresh(announce=False)
-            self.announce(f"Finished: {item.title}")
-            self.sounds.report(failed=False)
-        elif item.status == STATUS_ERROR:
-            self.announce(f"Download failed: {item.title}. {item.error}")
-            self.sounds.report(failed=True)
+        if refresh_library:
+            self.library_panel.refresh(announce=False)
 
     def _subs_notify(self, message):
         if self._closing:

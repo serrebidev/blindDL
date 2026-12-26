@@ -22,7 +22,7 @@ the server says "Authorization failed" for them while the same account
 works in a browser -- so that error is shown as it arrives rather than
 retried against another mirror.
 
-curl_cffi does the talking, as it does for Anna's Archive: several EAPI
+curl_cffi does the talking, as it does for Library Genesis: several EAPI
 domains refuse clients that do not present a current browser fingerprint
 on their web paths, and the same transport is accepted on the EAPI.
 """

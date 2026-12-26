@@ -232,9 +232,6 @@ DEFAULTS = {
     # Peers who share nothing themselves are refused uploads. Friends and
     # free-slot priority users are always allowed, whatever they share.
     "soulseek_block_leechers": True,
-    # Anna's Archive membership key. Empty means downloads are resolved
-    # through the public LibGen mirrors instead of the fast partner servers.
-    "annas_archive_key": "",
     # Z-Library session: the remix_userid/remix_userkey pair its mobile API
     # returns at login (Settings, Accounts). The password is never stored.
     # Empty means Z-Library contributes nothing to a book search.

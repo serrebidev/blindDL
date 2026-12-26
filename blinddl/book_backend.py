@@ -13,14 +13,17 @@ than a scanned PDF ever will, and drops book-finder's pypdf/rapidfuzz
 dependencies -- the matching is difflib, and integrity checking is done on
 the file's magic bytes.
 
-Library Genesis is searched directly as well as serving Anna's Archive
-downloads, and Memory of the World adds its federated Calibre libraries;
-both are key-less and answer the curl_cffi transport annas_backend already
-uses. Z-Library joins through its own mobile API once the user signs in
-(zlibrary_backend); Sci-Hub and WeLib stay out: re-probed while Anna's
-Archive was down (December 2026), every Sci-Hub mirror answered with a
-robot or browser check and WeLib's book pages redirect to a human-
-verification page, so a search there could only offer downloads that fail.
+Library Genesis is searched directly, and Memory of the World adds its
+federated Calibre libraries; both are key-less and answer the curl_cffi
+transport libgen_backend provides. Z-Library joins through its own mobile
+API once the user signs in (zlibrary_backend); Sci-Hub and WeLib stay out:
+re-probed in December 2026, every Sci-Hub mirror answered with a robot or
+browser check and WeLib's book pages redirect to a human-verification
+page, so a search there could only offer downloads that fail. Anna's
+Archive is out too: it shut down in December 2026 and warned against
+impersonator sites, so blindDL neither searches it nor sends anyone
+there. Book rows saved under its name by older versions still resolve,
+through Library Genesis by MD5 (see LEGACY_SOURCE_ANNAS).
 Dokumen.pub was measured too: its search answers, but its relevance is
 full-text noise and its download path bounces back to the book page.
 
@@ -48,8 +51,7 @@ from urllib.parse import quote
 
 import requests
 
-from . import annas_backend, search_order, zlibrary_backend
-from .annas_backend import SOURCE_ANNAS
+from . import libgen_backend, search_order, zlibrary_backend
 from .search_order import (
     ORDER_POPULAR,
     ORDER_RECENT,
@@ -63,12 +65,17 @@ SOURCE_STANDARD = "Standard Ebooks"
 SOURCE_LIBGEN = "Library Genesis"
 SOURCE_MOTW = "Memory of the World"
 SOURCE_ZLIBRARY = zlibrary_backend.SOURCE_ZLIBRARY
+# The name book rows carried when Anna's Archive was a source. It is not a
+# source any more -- never listed, never searched -- but a row saved by an
+# older blindDL (in the download queue or the saved queue) can still carry
+# it, and those rows are MD5-addressed LibGen files, so they resolve the
+# Library Genesis way instead of failing as an unknown source.
+LEGACY_SOURCE_ANNAS = "Anna's Archive"
 ALL_SOURCES = [
     SOURCE_ARCHIVE,
     SOURCE_OPENLIBRARY,
     SOURCE_GUTENBERG,
     SOURCE_STANDARD,
-    SOURCE_ANNAS,
     SOURCE_LIBGEN,
     SOURCE_MOTW,
     SOURCE_ZLIBRARY,
@@ -125,14 +132,12 @@ OPENLIBRARY_SORTS = {ORDER_RECENT: "new", ORDER_POPULAR: "editions"}
 GUTENDEX_SORTS = {ORDER_RECENT: "descending", ORDER_POPULAR: "popular"}
 
 # Which libraries can answer which order themselves. Standard Ebooks' OPDS
-# search feed takes no sort, and Anna's Archive offers newest/oldest but
-# nothing resembling a popularity figure.
+# search feed takes no sort at all.
 ORDER_SUPPORT = {
     SOURCE_ARCHIVE: frozenset({ORDER_RECENT, ORDER_POPULAR}),
     SOURCE_OPENLIBRARY: frozenset({ORDER_RECENT, ORDER_POPULAR}),
     SOURCE_GUTENBERG: frozenset({ORDER_RECENT, ORDER_POPULAR}),
     SOURCE_STANDARD: frozenset(),
-    SOURCE_ANNAS: frozenset({ORDER_RECENT}),
     # Library Genesis sorts its own catalogue by the date a file arrived;
     # Memory of the World's search takes no sort at all.
     SOURCE_LIBGEN: frozenset({ORDER_RECENT}),
@@ -621,11 +626,9 @@ def search_standard_ebooks(query, timeout=HTTP_TIMEOUT_S,
 
 # -- Library Genesis ---------------------------------------------------------
 
-# The mirrors open-slum.org watches; the same hosts annas_backend already
-# downloads from, here asked for their own catalogue search (index.php,
-# main tab). Anna's Archive indexes this same catalogue, so a direct search
-# is the fallback when Anna's is degraded -- and it answers for records
-# Anna's search page did not surface.
+# The mirrors open-slum.org watches; the same hosts libgen_backend
+# resolves downloads from, here asked for their own catalogue search
+# (index.php, main tab).
 LIBGEN_SEARCH_HOSTS = ("libgen.li", "libgen.vg", "libgen.bz",
                        "libgen.gl", "libgen.la")
 _LIBGEN_MD5_RE = re.compile(r"md5=([0-9a-f]{32})")
@@ -702,9 +705,9 @@ def search_libgen(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
     last_error = None
     for host in LIBGEN_SEARCH_HOSTS:
         try:
-            # The mirrors fingerprint their clients the way Anna's Archive
-            # does, so the same curl_cffi transport serves the search.
-            response = annas_backend._get(
+            # The mirrors fingerprint their clients, so the curl_cffi
+            # transport libgen_backend provides serves the search.
+            response = libgen_backend._get(
                 f"https://{host}/index.php", params=params, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - try the next mirror
             last_error = exc
@@ -722,8 +725,8 @@ def search_libgen(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
 
 # Memory of the World is a federation of personal Calibre libraries behind
 # one search API (the same Eve JSON its own page reads). Plain requests get
-# a 403 there; the curl_cffi transport Anna's Archive already needs is
-# accepted, so it is reused rather than adding a second client.
+# a 403 there; the curl_cffi transport libgen_backend provides is accepted,
+# so it is reused rather than adding a second client.
 MOTW_URL = "https://library.memoryoftheworld.org"
 _MOTW_FORMATS = {
     "epub": FORMAT_EPUB, "txt": FORMAT_TEXT, "text": FORMAT_TEXT,
@@ -756,7 +759,7 @@ def _motw_file(entry):
 
 
 def _motw_search(field, query, timeout):
-    response = annas_backend._get(
+    response = libgen_backend._get(
         f"{MOTW_URL}/search/{field}/{quote(str(query), safe='')}",
         params={"limit": SEARCH_ROWS}, timeout=timeout)
     response.raise_for_status()
@@ -816,36 +819,6 @@ def search_zlibrary(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE,
     return items
 
 
-# -- Anna's Archive --------------------------------------------------------
-
-
-def search_annas(query, timeout=HTTP_TIMEOUT_S, order=ORDER_RELEVANCE):
-    """Search Anna's Archive's index of the shadow libraries.
-
-    Rows carry the record's MD5; the file itself is resolved at download
-    time through annas_backend's cascade.
-    """
-    items = []
-    order = search_order.normalize(order)
-    rows = annas_backend.search(query, timeout=timeout, order=order)
-    if order != ORDER_RECENT:
-        # Records held by LibGen are the ones a non-member can actually
-        # download, so they lead; the rest stay listed, and say so if they
-        # are picked. Under newest-first that reshuffle would undo the sort
-        # the site was just asked for, so the site's order is left alone.
-        rows.sort(key=lambda row: not row.get("on_libgen"))
-    for row in rows:
-        items.append(_item(
-            SOURCE_ANNAS, row["md5"], row["title"], row["author"],
-            year=row.get("year", ""),
-            format=row.get("format", ""),
-            size_bytes=row.get("size_bytes", 0),
-            url=row.get("url", ""),
-            md5=row["md5"],
-        ))
-    return items
-
-
 # -- search ----------------------------------------------------------------
 
 _SEARCHERS = {
@@ -853,7 +826,6 @@ _SEARCHERS = {
     SOURCE_OPENLIBRARY: search_openlibrary,
     SOURCE_GUTENBERG: search_gutenberg,
     SOURCE_STANDARD: search_standard_ebooks,
-    SOURCE_ANNAS: search_annas,
     SOURCE_LIBGEN: search_libgen,
     SOURCE_MOTW: search_motw,
     SOURCE_ZLIBRARY: search_zlibrary,
@@ -975,16 +947,11 @@ def _resolve(item, config=None):
     url = item.get("download_url") or ""
     if url:
         return url, item.get("format") or "", int(item.get("size_bytes") or 0)
-    if item.get("source") == SOURCE_ANNAS:
-        # Anna's Archive indexes files rather than serving them; the cascade
-        # decides whether the bytes come from a membership or from LibGen.
-        key = (config or {}).get("annas_archive_key", "") if config else ""
-        url = annas_backend.resolve_download(item["md5"], member_key=key)
-        return url, item.get("format") or "", int(item.get("size_bytes") or 0)
-    if item.get("source") == SOURCE_LIBGEN:
-        # A Library Genesis row is its own MD5; the keyed mirror link is
-        # resolved the same way Anna's Archive's LibGen fall-back resolves it.
-        url = annas_backend.libgen_download_url(item["md5"])
+    if item.get("source") in (SOURCE_LIBGEN, LEGACY_SOURCE_ANNAS):
+        # A Library Genesis row is its own MD5, and so is a row saved under
+        # Anna's Archive's name by an older blindDL; the keyed mirror link
+        # resolves both.
+        url = libgen_backend.libgen_download_url(item["md5"])
         if not url:
             raise RuntimeError(
                 "No Library Genesis mirror would serve that file.")
@@ -1009,7 +976,7 @@ def _extension(url, book_format):
     known = _EXTENSIONS.get(book_format)
     if known:
         return known
-    # Anna's Archive names formats the way readers do: MOBI, FB2, DJVU...
+    # Some sources name formats the way readers do: MOBI, FB2, DJVU...
     if book_format and book_format.isalnum():
         return f".{book_format.lower()}"
     return ".epub"
@@ -1048,10 +1015,10 @@ def _open_stream(url, source, config=None):
     """Start the download, through whichever client that source needs."""
     if source == SOURCE_ZLIBRARY:
         return zlibrary_backend.open_stream(url, zlibrary_session(config))
-    if source in (SOURCE_ANNAS, SOURCE_LIBGEN, SOURCE_MOTW):
-        # LibGen, Anna's Archive and Memory of the World all fingerprint
-        # their clients.
-        return annas_backend.open_stream(url)
+    if source in (SOURCE_LIBGEN, LEGACY_SOURCE_ANNAS, SOURCE_MOTW):
+        # LibGen and Memory of the World fingerprint their clients, and a
+        # saved Anna's Archive row downloads from LibGen.
+        return libgen_backend.open_stream(url)
     return _http().get(url, stream=True, timeout=HTTP_TIMEOUT_S,
                        allow_redirects=True)
 

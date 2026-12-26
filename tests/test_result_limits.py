@@ -16,7 +16,6 @@ from unittest import mock
 with mock.patch("logging.FileHandler", return_value=logging.NullHandler()):
     from blinddl import (
         adult_backend,
-        annas_backend,
         archive_backend,
         audiobook_backend,
         book_backend,
@@ -36,7 +35,6 @@ class ResultLimitFloorTests(unittest.TestCase):
             "archive": archive_backend.MAX_RESULTS_PER_SOURCE,
             "torrents": torrent_backend.MAX_RESULTS_PER_SOURCE,
             "adult": adult_backend.MAX_RESULTS_PER_SITE,
-            "annas": annas_backend.SEARCH_ROWS,
             "mixcloud": mixcloud_backend.MAX_SEARCH_PAGES
             * mixcloud_backend.SEARCH_PAGE,
         }

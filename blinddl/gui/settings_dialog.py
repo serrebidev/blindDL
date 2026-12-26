@@ -1234,11 +1234,20 @@ class SettingsDialog(wx.Dialog):
         )
         self.arl_browser_btn.Bind(wx.EVT_BUTTON, self._on_arl_from_browser)
 
-        am_label = wx.StaticText(page, label="Apple Music cookies &file:")
+        # The Apple Music controls live in a labelled group box, not under
+        # a static heading: a heading is not a tab stop, so tabbing through
+        # Accounts never announced the section at all (it could only be
+        # found by object navigation). A group box is announced by name
+        # when focus moves into any control inside it.
+        self.am_section_box = wx.StaticBox(page, label="Apple Music")
+        self.am_section_box.SetName("Apple Music")
+
+        am_label = wx.StaticText(
+            self.am_section_box, label="Apple Music cookies &file:")
         am_box = wx.BoxSizer(wx.HORIZONTAL)
         self.am_cookies_picker = _name_picker(
             wx.FilePickerCtrl(
-                page,
+                self.am_section_box,
                 path=config["apple_music_cookies"],
                 message="Select Apple Music cookies.txt file",
                 wildcard="Cookies files (*.txt)|*.txt|All files (*.*)|*.*",
@@ -1252,7 +1261,8 @@ class SettingsDialog(wx.Dialog):
             "recording by ISRC, then FlacMusic's lossless match, then a YouTube "
             "Music match when needed."
         )
-        self.am_from_browser = wx.Button(page, label="&Copy from browser")
+        self.am_from_browser = wx.Button(
+            self.am_section_box, label="&Copy from browser")
         self.am_from_browser.SetName("Copy Apple Music cookies from browser")
         self.am_from_browser.SetHelpText(
             "Exports Apple Music cookies from a signed-in browser."
@@ -1260,16 +1270,6 @@ class SettingsDialog(wx.Dialog):
         self.am_from_browser.Bind(wx.EVT_BUTTON, self._on_am_copy_cookies)
         am_box.Add(self.am_cookies_picker, 1, wx.RIGHT, 6)
         am_box.Add(self.am_from_browser, 0)
-
-        annas_label = wx.StaticText(page, label="Anna's Archive &membership key:")
-        self.annas_text = wx.TextCtrl(
-            page, value=config["annas_archive_key"], style=wx.TE_PASSWORD
-        )
-        self.annas_text.SetName("Anna's Archive membership key")
-        self.annas_text.SetHelpText(
-            "Optional. With a key, book downloads use the fast partner "
-            "servers; without one they come from the public LibGen mirrors."
-        )
 
         self.adult_sites_check = wx.CheckBox(page, label="Enable &adult sites")
         self.adult_sites_check.SetValue(bool(config["adult_sites_enabled"]))
@@ -1345,15 +1345,16 @@ class SettingsDialog(wx.Dialog):
         arl_row.Add(arl_box, 1)
         sizer.Add(arl_row, 0, wx.EXPAND | wx.ALL, 8)
 
-        sizer.Add(self._heading(page, "Apple Music"), 0, wx.TOP | wx.LEFT, 12)
+        am_section = wx.StaticBoxSizer(self.am_section_box, wx.VERTICAL)
         am_row = wx.BoxSizer(wx.HORIZONTAL)
         am_row.Add(am_label, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         am_row.Add(am_box, 1)
-        sizer.Add(am_row, 0, wx.EXPAND | wx.ALL, 8)
+        am_section.Add(am_row, 0, wx.EXPAND | wx.ALL, 8)
 
-        am_format_label = wx.StaticText(page, label="Output &format:")
+        am_format_label = wx.StaticText(
+            self.am_section_box, label="Output &format:")
         self.am_format_choice = self._choice(
-            page,
+            self.am_section_box,
             APPLE_FORMAT_CHOICES,
             config.get("apple_music_format", "m4a"),
             "Apple Music output format",
@@ -1364,11 +1365,13 @@ class SettingsDialog(wx.Dialog):
             "re-encodes it through LAME; V0 is roughly the same bitrate as "
             "the original. Free downloads are converted into the chosen format."
         )
-        _row(sizer, am_format_label, self.am_format_choice)
+        _row(am_section, am_format_label, self.am_format_choice)
 
-        am_storefront_label = wx.StaticText(page, label="Store&front:")
+        am_storefront_label = wx.StaticText(
+            self.am_section_box, label="Store&front:")
         self.am_storefront_text = wx.TextCtrl(
-            page, value=config.get("apple_music_storefront", "us"),
+            self.am_section_box,
+            value=config.get("apple_music_storefront", "us"),
             size=(50, -1),
         )
         self.am_storefront_text.SetName("Apple Music storefront")
@@ -1376,7 +1379,8 @@ class SettingsDialog(wx.Dialog):
             "Two-letter country code, such as us, gb, or de, used for "
             "searches and links that have no country code."
         )
-        _row(sizer, am_storefront_label, self.am_storefront_text)
+        _row(am_section, am_storefront_label, self.am_storefront_text)
+        sizer.Add(am_section, 0, wx.EXPAND | wx.TOP | wx.LEFT | wx.RIGHT, 12)
 
         sizer.Add(self._heading(page, "YouTube"), 0, wx.TOP | wx.LEFT, 12)
         self.youtube_btn = wx.Button(page, label=self._youtube_label())
@@ -1458,9 +1462,6 @@ class SettingsDialog(wx.Dialog):
         sizer.Add(self.cookies_auto_check, 0, wx.ALL, 8)
         _row(sizer, cookies_label, self.cookies_choice)
         _row(sizer, cookies_file_label, cookies_file_box)
-
-        sizer.Add(self._heading(page, "Anna's Archive"), 0, wx.TOP | wx.LEFT, 12)
-        _row(sizer, annas_label, self.annas_text)
 
         sizer.Add(self._heading(page, "Z-Library"), 0, wx.TOP | wx.LEFT, 12)
         self.zlibrary_status = wx.StaticText(
@@ -1879,7 +1880,6 @@ class SettingsDialog(wx.Dialog):
                 and storefront.isascii()):
             storefront = "us"
         self.config["apple_music_storefront"] = storefront
-        self.config["annas_archive_key"] = self.annas_text.GetValue().strip()
         self.config.save()
 
 

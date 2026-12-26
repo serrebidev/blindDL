@@ -5223,6 +5223,59 @@ class GuiInteractionTests(unittest.TestCase):
                 self.assertEqual(text.GetName(), name)
         dialog.Destroy()
 
+    def test_apple_music_settings_live_in_a_named_group_box(self):
+        # A static heading is not a tab stop, so the Apple Music section
+        # was never announced when tabbing through Accounts -- it could
+        # only be found by object navigation. Its controls now live in a
+        # group box named for the section, which is announced when focus
+        # moves into it.
+        config = _SettingsConfig()
+        dialog = SettingsDialog(self.host, config)
+
+        self.assertEqual(dialog.am_section_box.GetLabel(), "Apple Music")
+        self.assertEqual(dialog.am_section_box.GetName(), "Apple Music")
+        for control in (
+            dialog.am_cookies_picker,
+            dialog.am_from_browser,
+            dialog.am_format_choice,
+            dialog.am_storefront_text,
+        ):
+            self.assertIs(control.GetParent(), dialog.am_section_box)
+        # The Anna's Archive membership key went with the source.
+        self.assertFalse(hasattr(dialog, "annas_text"))
+        dialog.Destroy()
+
+    def test_finish_is_announced_before_the_lists_and_library_update(self):
+        # Moving a finished row rebuilds both download lists, and a
+        # library refresh rescans the library from disk. The "Finished"
+        # status used to wait behind both; it is announced first now.
+        order = []
+        frame = SimpleNamespace(
+            _closing=False,
+            downloads_panel=mock.Mock(),
+            queue=mock.Mock(),
+            _last_counts=(0, 0, 1, 0),
+            notebook=mock.Mock(),
+            library_panel=mock.Mock(),
+            announce=mock.Mock(
+                side_effect=lambda message: order.append("announce")),
+            sounds=mock.Mock(),
+            config={"auto_clear_finished": False},
+        )
+        frame.queue.counts.return_value = frame._last_counts
+        frame.downloads_panel.update_item.side_effect = (
+            lambda item: order.append("lists"))
+        frame.library_panel.refresh.side_effect = (
+            lambda announce=False: order.append("library"))
+        frame.notebook.GetSelection.return_value = TAB_LIBRARY
+        item = SimpleNamespace(
+            id="1", status=STATUS_DONE, title="Finished", seeding=False,
+            resumed_seed=False)
+
+        MainFrame._on_item_update(frame, item)
+
+        self.assertEqual(order, ["announce", "lists", "library"])
+
     def test_apple_music_copy_button_says_what_it_copies(self):
         config = _SettingsConfig()
         dialog = SettingsDialog(self.host, config)

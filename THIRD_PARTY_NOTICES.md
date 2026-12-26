@@ -28,8 +28,8 @@ The IANA timezone database is distributed through the Python `tzdata` package
 under the Apache License 2.0.
 
 Book, audiobook and Internet Archive searches use each site's own public API:
-archive.org, openlibrary.org, gutendex.com, standardebooks.org, and Anna's
-Archive. blindDL redistributes none of their content.
+archive.org, openlibrary.org, gutendex.com, and standardebooks.org. blindDL
+redistributes none of their content.
 
 blindDL distributions include the EchterAlsFake adult API provider set. As of
 2026-08-02, `eaf_base_api` and the active video API packages are AGPL-3.0,
