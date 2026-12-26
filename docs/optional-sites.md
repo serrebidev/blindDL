@@ -3,7 +3,10 @@
 Adult sites are off by default. Turn on **Enable adult sites** in Settings to
 add them, then pick which ones are searched with Ctrl+Shift+S. Some sites take
 a link rather than a search, and a few need an account through **Use cookies
-from browser** or an authentication file selected in Settings.
+from browser** or an authentication file selected in Settings. For OnlyFans,
+**From browser** next to its auth file reads your signed-in session straight
+out of a closed Chromium browser (Chrome, Edge, Brave, Chromium or Vivaldi) and
+writes the file for you. Close that browser first.
 
 BlindDL does not implement these sites itself. It drives these projects:
 

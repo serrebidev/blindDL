@@ -9,6 +9,7 @@ column: Ctrl+Tab moves between them, and each page is short enough to read
 end to end without losing your place.
 """
 
+import os
 import sys
 import threading
 import time
@@ -1280,6 +1281,13 @@ class SettingsDialog(wx.Dialog):
             ),
             "OnlyFans auth JSON file",
         )
+        self.onlyfans_from_browser = wx.Button(page, label="From &browser")
+        self.onlyfans_from_browser.SetName("Capture OnlyFans sign-in from browser")
+        self.onlyfans_from_browser.SetHelpText(
+            "Reads your signed-in OnlyFans session from a browser and writes "
+            "the auth JSON for you. Close that browser first."
+        )
+        self.onlyfans_from_browser.Bind(wx.EVT_BUTTON, self._on_onlyfans_from_browser)
 
         justforfans_label = wx.StaticText(page, label="JustForFans auth JSON &file:")
         self.justforfans_auth_picker = _name_picker(
@@ -1296,6 +1304,7 @@ class SettingsDialog(wx.Dialog):
         def enable_adult_auth(_event=None):
             enabled = self.adult_sites_check.GetValue()
             self.onlyfans_auth_picker.Enable(enabled)
+            self.onlyfans_from_browser.Enable(enabled)
             self.justforfans_auth_picker.Enable(enabled)
 
         self.adult_sites_check.Bind(wx.EVT_CHECKBOX, enable_adult_auth)
@@ -1476,7 +1485,10 @@ class SettingsDialog(wx.Dialog):
         sizer.Add(self._heading(page, "Adult sites"), 0, wx.TOP | wx.LEFT, 12)
         sizer.Add(self.adult_sites_check, 0, wx.ALL, 8)
         sizer.Add(onlyfans_label, 0, wx.TOP | wx.LEFT, 8)
-        sizer.Add(self.onlyfans_auth_picker, 0, wx.EXPAND | wx.ALL, 8)
+        onlyfans_box = wx.BoxSizer(wx.HORIZONTAL)
+        onlyfans_box.Add(self.onlyfans_auth_picker, 1, wx.RIGHT, 6)
+        onlyfans_box.Add(self.onlyfans_from_browser, 0)
+        sizer.Add(onlyfans_box, 0, wx.EXPAND | wx.ALL, 8)
         sizer.Add(justforfans_label, 0, wx.TOP | wx.LEFT, 8)
         sizer.Add(self.justforfans_auth_picker, 0, wx.EXPAND | wx.ALL, 8)
         page.SetSizer(sizer)
@@ -1501,98 +1513,95 @@ class SettingsDialog(wx.Dialog):
         elif announce is not None:
             announce("The clipboard has no text to paste.")
 
+    def _browser_button_enabled(self, button):
+        """Whether a 'from browser' button should be live when re-enabled."""
+        if button is self.onlyfans_from_browser:
+            return self.adult_sites_check.GetValue()
+        return True
+
+    def _browser_capture(self, button, busy_message, work, apply_result):
+        """Run ``work()`` off the UI thread, then ``apply_result`` on it.
+
+        Browser capture over CDP launches the browser and loads a page, so it
+        must not block the UI. ``work()`` returns an opaque result;
+        ``apply_result(result)`` runs on the UI thread and returns a sentence
+        to announce. Any exception is shown and the button re-enabled.
+        """
+        if button is not None:
+            button.Disable()
+        announce = getattr(self.frame, "announce", None)
+        if announce is not None:
+            announce(busy_message)
+
+        def runner():
+            try:
+                result = work()
+            except Exception as exc:  # noqa: BLE001 - shown in the dialog
+                wx.CallAfter(self._browser_capture_failed, button, str(exc))
+                return
+            wx.CallAfter(self._browser_capture_done, button, apply_result, result)
+
+        threading.Thread(target=runner, daemon=True,
+                         name="blinddl-browser-capture").start()
+
+    def _browser_capture_done(self, button, apply_result, result):
+        if not self._alive:
+            return
+        if button is not None:
+            button.Enable(self._browser_button_enabled(button))
+        message = apply_result(result)
+        announce = getattr(self.frame, "announce", None)
+        if message and announce is not None:
+            announce(message)
+
+    def _browser_capture_failed(self, button, error):
+        if not self._alive:
+            return
+        if button is not None:
+            button.Enable(self._browser_button_enabled(button))
+        wx.MessageBox(
+            "Could not read from the browser:\n\n" + error,
+            "blindDL", wx.OK | wx.ICON_ERROR, self)
+
     def _on_am_copy_cookies(self, event):
-        import os
-        import tempfile
+        # A fixed name in the app data dir, not the system temp folder: that
+        # gets cleaned out and the setting would name a file that is gone.
+        out = os.path.join(app_data_dir(), "apple_music_cookies.txt")
+        preferred = self.config.get("cookies_from_browser") or None
 
-        from .. import browser_cookies
+        def work():
+            from .. import browser_session
+            return out, browser_session.export_apple_music_cookies(
+                out, preferred=preferred)
 
-        # Not the system's temporary folder: that gets cleaned out, and the
-        # setting would be left naming a file that is gone.
-        descriptor, out = tempfile.mkstemp(
-            suffix=".txt", prefix="am_cookies_", dir=app_data_dir())
-        os.close(descriptor)
-        try:
-            label = browser_cookies.export_apple_music_cookies(
-                out,
-                preferred=self.config.get("cookies_from_browser") or None,
-            )
-        except browser_cookies.CookieExportError as exc:
-            try:
-                os.remove(out)
-            except OSError:
-                pass
-            wx.MessageBox(
-                "Could not export Apple Music cookies from any browser:\n\n"
-                + "\n".join(exc.errors),
-                "blindDL",
-                wx.OK | wx.ICON_ERROR,
-                self,
-            )
-            return
-        except Exception as exc:  # noqa: BLE001 - still clean up the temp file
-            try:
-                os.remove(out)
-            except OSError:
-                pass
-            wx.MessageBox(
-                f"Could not export Apple Music cookies: {exc}",
-                "blindDL",
-                wx.OK | wx.ICON_ERROR,
-                self,
-            )
-            return
+        def apply_result(result):
+            path, label = result
+            self.am_cookies_picker.SetPath(path)
+            self.config["apple_music_cookies"] = path
+            return f"Apple Music cookies exported from {label}."
 
-        self.am_cookies_picker.SetPath(out)
-        self.config["apple_music_cookies"] = out
-        self.frame.announce(f"Apple Music cookies exported from {label}.")
+        self._browser_capture(
+            self.am_from_browser,
+            "Reading Apple Music cookies from the browser...", work, apply_result)
 
     def _on_copy_cookies(self, event):
         """Export a general cookies.txt for YouTube and other signed-in sites."""
-        import os
-        import tempfile
+        out = os.path.join(app_data_dir(), "cookies.txt")
+        preferred = self.config.get("cookies_from_browser") or None
 
-        from .. import browser_cookies
+        def work():
+            from .. import browser_session
+            return out, browser_session.export_cookies(out, preferred=preferred)
 
-        descriptor, out = tempfile.mkstemp(
-            suffix=".txt", prefix="cookies_", dir=app_data_dir())
-        os.close(descriptor)
-        try:
-            label = browser_cookies.export_cookies(
-                out,
-                preferred=self.config.get("cookies_from_browser") or None,
-            )
-        except browser_cookies.CookieExportError as exc:
-            try:
-                os.remove(out)
-            except OSError:
-                pass
-            wx.MessageBox(
-                "Could not export cookies from any browser:\n\n"
-                + "\n".join(exc.errors),
-                "blindDL",
-                wx.OK | wx.ICON_ERROR,
-                self,
-            )
-            return
-        except Exception as exc:  # noqa: BLE001 - still clean up the temp file
-            try:
-                os.remove(out)
-            except OSError:
-                pass
-            wx.MessageBox(
-                f"Could not export cookies: {exc}",
-                "blindDL",
-                wx.OK | wx.ICON_ERROR,
-                self,
-            )
-            return
+        def apply_result(result):
+            path, label = result
+            self.cookies_file_picker.SetPath(path)
+            self.config["cookies_file"] = path
+            return f"Cookies exported from {label}."
 
-        self.cookies_file_picker.SetPath(out)
-        self.config["cookies_file"] = out
-        announce = getattr(self.frame, "announce", None)
-        if announce is not None:
-            announce(f"Cookies exported from {label}.")
+        self._browser_capture(
+            self.cookies_copy_btn,
+            "Reading cookies from the browser...", work, apply_result)
 
     def _youtube_label(self):
         return ("Sign out of &YouTube" if youtube_account.signed_in()
@@ -1687,27 +1696,49 @@ class SettingsDialog(wx.Dialog):
         announce("Signed in to Z-Library.")
 
     def _on_arl_from_browser(self, event):
-        """Read the Deezer arl cookie from a signed-in browser."""
-        from .. import browser_cookies
+        """Read the Deezer arl cookie from a signed-in browser over CDP."""
+        preferred = self.config.get("cookies_from_browser") or None
 
-        announce = getattr(self.frame, "announce", None)
-        try:
-            value, label = browser_cookies.extract_cookie_value(
-                "arl", ["deezer.com"],
-                preferred=self.config.get("cookies_from_browser") or None,
-            )
-        except browser_cookies.CookieExportError as exc:
-            wx.MessageBox(
-                "Could not read the Deezer arl cookie from any browser:\n\n"
-                + "\n".join(exc.errors),
-                "blindDL",
-                wx.OK | wx.ICON_ERROR,
-                self,
-            )
-            return
-        self.arl_text.SetValue(value)
-        if announce is not None:
-            announce(f"Copied the Deezer ARL cookie from {label}.")
+        def work():
+            from .. import browser_session
+            return browser_session.extract_cookie_value(
+                "arl", ["deezer.com"], preferred=preferred)
+
+        def apply_result(result):
+            value, label = result
+            self.arl_text.SetValue(value)
+            return f"Copied the Deezer ARL cookie from {label}."
+
+        self._browser_capture(
+            self.arl_browser_btn,
+            "Reading the Deezer ARL cookie from the browser...", work, apply_result)
+
+    def _on_onlyfans_from_browser(self, event):
+        """Capture a signed-in OnlyFans session from the user's browser.
+
+        OnlyFans auth needs cookies plus a localStorage value, so a cookie
+        file is not enough; this drives the browser over CDP (see
+        :mod:`blinddl.browser_session`).
+        """
+        preferred = self.config.get("cookies_from_browser") or None
+        path = self.onlyfans_auth_picker.GetPath().strip() or os.path.join(
+            app_data_dir(), "onlyfans_auth.json")
+
+        def work():
+            from .. import browser_session
+            auth = browser_session.export_creator_auth("onlyfans", preferred=preferred)
+            browser_session.write_auth_file(auth, path)
+            return path, auth.get("_label", "the browser")
+
+        def apply_result(result):
+            saved, label = result
+            self.onlyfans_auth_picker.SetPath(saved)
+            self.config["onlyfans_auth_file"] = saved
+            return f"Saved your OnlyFans sign-in from {label}."
+
+        self._browser_capture(
+            self.onlyfans_from_browser,
+            "Reading your OnlyFans sign-in from the browser...", work, apply_result)
 
     # -- saving --------------------------------------------------------------
 
