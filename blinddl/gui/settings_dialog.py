@@ -1249,7 +1249,8 @@ class SettingsDialog(wx.Dialog):
             "Optional. With cookies from a signed-in music.apple.com account, "
             "blindDL downloads Apple's own AAC or ALAC stream. With no cookies "
             "file set, blindDL downloads the same track free: TIDAL's lossless "
-            "recording by ISRC, then a YouTube Music match when needed."
+            "recording by ISRC, then FlacMusic's lossless match, then a YouTube "
+            "Music match when needed."
         )
         self.am_from_browser = wx.Button(page, label="&Copy from browser")
         self.am_from_browser.SetName("Copy Apple Music cookies from browser")

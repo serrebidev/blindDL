@@ -271,8 +271,8 @@ DEFAULTS = {
     # Apple Music cookies file (Netscape format): downloads from Apple's own
     # stream (songs, albums, and playlists). Export browser cookies while
     # logged in at music.apple.com. Empty = free fallback: catalogue metadata
-    # is matched to TIDAL by ISRC, then to YouTube Music when TIDAL does not
-    # have the recording.
+    # is matched to TIDAL by ISRC, then FlacMusic, then YouTube Music when the
+    # earlier sources do not have the recording.
     "apple_music_cookies": "",
     # What Apple Music downloads are saved as: "m4a" keeps Apple's AAC,
     # "alac" asks for lossless ALAC in an M4A container, and the "mp3_*"

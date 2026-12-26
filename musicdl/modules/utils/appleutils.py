@@ -126,6 +126,42 @@ def _request_options(request_overrides, timeout=_DEFAULT_REQUEST_TIMEOUT):
     return options
 
 
+def _parse_ttml_seconds(value) -> float:
+    """Seconds from a TTML timestamp: clock form or a unit suffix."""
+    text = str(value or "").strip()
+    match = re.fullmatch(
+        r"(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:[.,]\d+)?)", text)
+    if match:
+        hours = int(match.group(1) or 0)
+        minutes = int(match.group(2))
+        seconds = float(match.group(3).replace(",", "."))
+        return hours * 3600 + minutes * 60 + seconds
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(ms|s|m|h)?", text)
+    if match:
+        amount = float(match.group(1))
+        unit = match.group(2) or "s"
+        if unit == "ms":
+            return amount / 1000
+        if unit == "m":
+            return amount * 60
+        if unit == "h":
+            return amount * 3600
+        return amount
+    raise ValueError(f"Unsupported TTML timestamp: {value!r}")
+
+
+def _format_lrc_timestamp(seconds: float) -> str:
+    centiseconds = int(round(seconds * 100))
+    minutes, remainder = divmod(centiseconds, 6000)
+    seconds_part, centiseconds_part = divmod(remainder, 100)
+    return f"[{minutes:02d}:{seconds_part:02d}.{centiseconds_part:02d}]"
+
+
+def _ttml_line_text(element) -> str:
+    """All text in a TTML line, including nested spans."""
+    return "".join(element.itertext()).strip()
+
+
 class _AppleMusicSession(requests.Session):
     """Session with retries, timeouts and one automatic token refresh."""
 
@@ -590,7 +626,16 @@ class AppleMusicClientDownloadSongUtils:
     def getrandomuuid4() -> str: return uuid.uuid4().hex
     '''parsedate'''
     @staticmethod
-    def parsedate(date: str) -> datetime.datetime: return datetime.datetime.fromisoformat(date.split("Z")[0])
+    def parsedate(date: str) -> datetime.datetime | None:
+        text = str(date or "").strip()
+        if not text: return None
+        try: return datetime.datetime.fromisoformat(text.split("Z")[0])
+        except ValueError:
+            match = re.fullmatch(r"(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?", text)
+            if not match: return None
+            year, month, day = (int(part or 1) for part in match.groups())
+            try: return datetime.datetime(year, month, day)
+            except ValueError: return None
     '''fixkeyid'''
     @staticmethod
     def fixkeyid(input_path: str):
@@ -611,21 +656,59 @@ class AppleMusicClientDownloadSongUtils:
     def getlyrics(song_metadata: dict, synced_lyrics_format: SyncedLyricsFormat = SyncedLyricsFormat.LRC, apple_music_api: AppleMusicClientAPIUtils = None, request_overrides: dict = None) -> Lyrics | None:
         # no lyrics
         if not safeextractfromdict(song_metadata, ['attributes', 'hasLyrics'], None): return None
-        # init
-        parse_ttml_timestamp_func = lambda ts: datetime.datetime.fromtimestamp((lambda parts: (int(parts[-2]) * 60 + int(parts[-1])) if (len(parts) == 2 and ":" in ts) else (int(parts[-1]) / 1000) if (len(parts) == 1) else ((int(parts[-3]) * 60) if (len(parts) > 2) else 0) + float(f"{parts[-2]}.{parts[-1]}"))(re.findall(r"\d+", ts)), tz=datetime.timezone.utc)
-        get_lyrics_line_srt_func = lambda index, element: (f"{index}\n" f"{parse_ttml_timestamp_func(element.attrib.get('begin')).strftime('%H:%M:%S,%f')[:-3]} --> " f"{parse_ttml_timestamp_func(element.attrib.get('end')).strftime('%H:%M:%S,%f')[:-3]}\n" f"{element.text}\n")
-        get_lyrics_line_lrc_func = lambda element: ((lambda ts, text: (lambda ms_new: f"[{((ts + (datetime.timedelta(milliseconds=((int(ms_new[:2]) + 1) * 10))) - datetime.timedelta(microseconds=ts.microsecond)) if int(ms_new[-1]) >= 5 else ts).strftime('%M:%S.%f')[:-4]}]{text}")(ts.strftime("%f")[:-3]))(parse_ttml_timestamp_func(element.attrib.get("begin")), element.text))
-        # re-fetch lyrics if need
-        if ("relationships" not in song_metadata or "lyrics" not in song_metadata["relationships"]): song_metadata = (apple_music_api.getsong(AppleMusicClientDownloadSongUtils.getmediaidoflibrarymedia(song_metadata), request_overrides=request_overrides))["data"][0]
-        if not (lyrics_ttml := safeextractfromdict(song_metadata, ['relationships', 'lyrics', 'data', 0, 'attributes', 'ttml'], None)): return None
+        media_id = AppleMusicClientDownloadSongUtils.getmediaidoflibrarymedia(song_metadata)
+        # re-fetch lyrics if need; a lyrics error must not stop audio
+        if "relationships" not in song_metadata or "lyrics" not in song_metadata["relationships"]:
+            if apple_music_api is None: return None
+            try:
+                song_metadata = apple_music_api.getsong(media_id, request_overrides=request_overrides)["data"][0]
+            except Exception:
+                song_metadata = song_metadata
+        lyrics_ttml = safeextractfromdict(song_metadata, ['relationships', 'lyrics', 'data', 0, 'attributes', 'ttml'], None)
+        # Apple sometimes leaves the relationship empty; the dedicated
+        # lyrics endpoint can still return the TTML for an account.
+        if not lyrics_ttml and apple_music_api is not None:
+            try:
+                response = apple_music_api.client.get(
+                    f"{AMP_API_URL}/v1/catalog/{apple_music_api.storefront}/songs/{media_id}/lyrics",
+                    params={"l": getattr(apple_music_api, "language", "en-US")}, allow_redirects=True,
+                    **_request_options(request_overrides),
+                )
+                response.raise_for_status()
+                lyrics_data = response.json().get("data") or []
+                if lyrics_data:
+                    lyrics_ttml = safeextractfromdict(lyrics_data, [0, 'attributes', 'ttml'], None)
+            except Exception:
+                lyrics_ttml = lyrics_ttml
+        if not lyrics_ttml: return None
         # refactor lyrics
-        lyrics_ttml_et, unsynced_lyrics, synced_lyrics, index = ElementTree.fromstring(lyrics_ttml), [], [], 1
+        try: lyrics_ttml_et = ElementTree.fromstring(lyrics_ttml)
+        except ElementTree.ParseError: return None
+        unsynced_lyrics, synced_lyrics, index, ttml_added = [], [], 1, False
         for div in lyrics_ttml_et.iter("{http://www.w3.org/ns/ttml}div"):
-            unsynced_lyrics.append((stanza := []))
+            stanza = []
             for p in div.iter("{http://www.w3.org/ns/ttml}p"):
-                p.text is not None and stanza.append(p.text)
-                p.attrib.get("begin") and ((synced_lyrics_format == SyncedLyricsFormat.LRC and synced_lyrics.append(get_lyrics_line_lrc_func(p))) or (synced_lyrics_format == SyncedLyricsFormat.SRT and synced_lyrics.append(get_lyrics_line_srt_func(index, p))) or (synced_lyrics_format == SyncedLyricsFormat.TTML and (synced_lyrics or synced_lyrics.append(minidom.parseString(lyrics_ttml).toprettyxml()))))
-                p.attrib.get("begin") and synced_lyrics_format != SyncedLyricsFormat.TTML and (index := index + 1)
+                text = _ttml_line_text(p)
+                if text: stanza.append(text)
+                if not p.attrib.get("begin"): continue
+                try: begin_s = _parse_ttml_seconds(p.attrib.get("begin"))
+                except ValueError: begin_s = None
+                if begin_s is None: continue
+                if synced_lyrics_format == SyncedLyricsFormat.LRC:
+                    synced_lyrics.append(f"{_format_lrc_timestamp(begin_s)}{text}")
+                elif synced_lyrics_format == SyncedLyricsFormat.SRT:
+                    try: end_s = _parse_ttml_seconds(p.attrib.get("end"))
+                    except ValueError: end_s = begin_s
+                    if end_s is None: end_s = begin_s
+                    begin = datetime.datetime.fromtimestamp(begin_s, tz=datetime.timezone.utc)
+                    end = datetime.datetime.fromtimestamp(end_s, tz=datetime.timezone.utc)
+                    synced_lyrics.append(f"{index}\n{begin.strftime('%H:%M:%S,%f')[:-3]} --> {end.strftime('%H:%M:%S,%f')[:-3]}\n{text}\n")
+                elif synced_lyrics_format == SyncedLyricsFormat.TTML and not ttml_added:
+                    synced_lyrics.append(minidom.parseString(lyrics_ttml).toprettyxml())
+                    ttml_added = True
+                if synced_lyrics_format != SyncedLyricsFormat.TTML:
+                    index += 1
+            if stanza: unsynced_lyrics.append(stanza)
         # return
         return Lyrics(synced="\n".join(synced_lyrics + ["\n"]) if synced_lyrics else None, unsynced=("\n\n".join(["\n".join(lyric_group) for lyric_group in unsynced_lyrics]) if unsynced_lyrics else None))
     '''getmediadate'''
@@ -637,10 +720,19 @@ class AppleMusicClientDownloadSongUtils:
     '''gettags'''
     @staticmethod
     def gettags(webplayback: dict, lyrics: str | None = None, use_album_date: bool = False, itunes_api: AppleMusicClientItunesApiUtils = None, request_overrides: dict = None) -> MediaTags:
-        webplayback_metadata = safeextractfromdict(webplayback, ['songList', 0, 'assets', 0, 'metadata'], {})
+        metadata = safeextractfromdict(webplayback, ['songList', 0, 'assets', 0, 'metadata'], {}) or {}
+        def as_int(key):
+            try: return int(metadata[key])
+            except (KeyError, TypeError, ValueError): return None
+        try: rating = MediaRating(metadata.get("explicit"))
+        except (TypeError, ValueError): rating = None
+        release_date = AppleMusicClientDownloadSongUtils.parsedate(metadata.get("releaseDate"))
+        if use_album_date and metadata.get("playlistId") and itunes_api is not None:
+            try: release_date = AppleMusicClientDownloadSongUtils.getmediadate(str(metadata["playlistId"]), itunes_api, request_overrides) or release_date
+            except Exception: pass
         tags = MediaTags(
-            album=webplayback_metadata["playlistName"], album_artist=webplayback_metadata["playlistArtistName"], album_id=int(webplayback_metadata["playlistId"]), album_sort=webplayback_metadata["sort-album"], disc=webplayback_metadata["discNumber"], track_total=webplayback_metadata["trackCount"], artist=webplayback_metadata["artistName"], artist_id=int(webplayback_metadata["artistId"]), artist_sort=webplayback_metadata["sort-artist"], comment=webplayback_metadata.get("comments"), rating=MediaRating(webplayback_metadata["explicit"]), lyrics=lyrics if lyrics else None, compilation=webplayback_metadata["compilation"], composer=webplayback_metadata.get("composerName"), composer_id=(int(webplayback_metadata.get("composerId")) if webplayback_metadata.get("composerId") else None), genre=webplayback_metadata.get("genre"), 
-            media_type=MediaType.SONG, composer_sort=webplayback_metadata.get("sort-composer"), copyright=webplayback_metadata.get("copyright"), disc_total=webplayback_metadata["discCount"], gapless=webplayback_metadata["gapless"], genre_id=int(webplayback_metadata["genreId"]), xid=webplayback_metadata.get("xid"), date=(AppleMusicClientDownloadSongUtils.getmediadate(webplayback_metadata["playlistId"], itunes_api, request_overrides) if use_album_date else (AppleMusicClientDownloadSongUtils.parsedate(webplayback_metadata["releaseDate"]) if webplayback_metadata.get("releaseDate") else None)), track=webplayback_metadata["trackNumber"], storefront=webplayback_metadata["s"], title=webplayback_metadata["itemName"], title_id=int(webplayback_metadata["itemId"]), title_sort=webplayback_metadata["sort-name"],
+            album=metadata.get("playlistName"), album_artist=metadata.get("playlistArtistName"), album_id=as_int("playlistId"), album_sort=metadata.get("sort-album"), disc=metadata.get("discNumber"), track_total=metadata.get("trackCount"), artist=metadata.get("artistName"), artist_id=as_int("artistId"), artist_sort=metadata.get("sort-artist"), comment=metadata.get("comments"), rating=rating, lyrics=lyrics if lyrics else None, compilation=metadata.get("compilation"), composer=metadata.get("composerName"), composer_id=as_int("composerId"), genre=metadata.get("genre"),
+            media_type=MediaType.SONG, composer_sort=metadata.get("sort-composer"), copyright=metadata.get("copyright"), disc_total=metadata.get("discCount"), gapless=metadata.get("gapless"), genre_id=as_int("genreId"), xid=metadata.get("xid"), date=release_date, track=metadata.get("trackNumber"), storefront=metadata.get("s"), title=metadata.get("itemName"), title_id=as_int("itemId"), title_sort=metadata.get("sort-name"),
         )
         return tags
     '''getextratags'''
@@ -653,8 +745,19 @@ class AppleMusicClientDownloadSongUtils:
     '''getplaylisttags'''
     @staticmethod
     def getplaylisttags(playlist_metadata: dict, media_metadata: dict) -> PlaylistTags:
-        playlist_track = ((safeextractfromdict(playlist_metadata, ['relationships', 'tracks', 'data'], '') or '').index(media_metadata) + 1)
-        return PlaylistTags(playlist_artist=safeextractfromdict(playlist_metadata, ['attributes', 'curatorName'], 'Unknown'), playlist_id=playlist_metadata["attributes"]["playParams"]["id"], playlist_title=playlist_metadata["attributes"]["name"], playlist_track=playlist_track)
+        tracks = safeextractfromdict(playlist_metadata, ['relationships', 'tracks', 'data'], None) or []
+        playlist_track = 0
+        try: playlist_track = tracks.index(media_metadata) + 1
+        except ValueError:
+            media_id = str((media_metadata or {}).get("id") or "")
+            for position, track in enumerate(tracks, 1):
+                if media_id and str((track or {}).get("id") or "") == media_id:
+                    playlist_track = position
+                    break
+            else:
+                playlist_track = safeextractfromdict(media_metadata, ['attributes', 'trackNumber'], 0) or 0
+        attributes = (playlist_metadata or {}).get("attributes") or {}
+        return PlaylistTags(playlist_artist=attributes.get("curatorName") or 'Unknown', playlist_id=safeextractfromdict(attributes, ['playParams', 'id'], None), playlist_title=attributes.get("name"), playlist_track=playlist_track)
     '''getstreaminfolegacy'''
     @staticmethod
     def getstreaminfolegacy(webplayback: dict, codec: SongCodec, request_overrides: dict = None) -> StreamInfoAv:

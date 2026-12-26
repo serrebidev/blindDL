@@ -72,10 +72,11 @@ class ItemPickerDialog(wx.Dialog):
         self.item_list.SetName("Items to download")
         self.item_list.SetHelpText(
             "Space ticks the track you are on, and Enter downloads every "
-            "ticked track. Alt+P previews the focused track and Alt+F plays "
-            "its full song, neither of which ticks anything. Alt+I and Alt+L "
-            "play the ticked tracks straight through, in the order you "
-            "ticked them. Nothing is ticked to start with."
+            "ticked track. Alt+A downloads the whole list at once. Alt+P "
+            "previews the focused track and Alt+F plays its full song, "
+            "neither of which ticks anything. Alt+I and Alt+L play the "
+            "ticked tracks straight through, in the order you ticked them. "
+            "Nothing is ticked to start with."
         )
         self.item_list.EnableCheckBoxes()
         if columns is None:
@@ -137,6 +138,11 @@ class ItemPickerDialog(wx.Dialog):
         self.download_btn = wx.Button(self, wx.ID_OK, "&Download selected")
         self.download_btn.SetDefault()
         self.download_btn.Bind(wx.EVT_BUTTON, self.on_download)
+        self.download_all_btn = wx.Button(self, label="Download &all")
+        self.download_all_btn.SetHelpText(
+            "Ticks every track and downloads the whole list."
+        )
+        self.download_all_btn.Bind(wx.EVT_BUTTON, self.on_download_all)
         cancel_btn = wx.Button(self, wx.ID_CANCEL, "Cancel")
 
         play_buttons = wx.BoxSizer(wx.HORIZONTAL)
@@ -151,6 +157,7 @@ class ItemPickerDialog(wx.Dialog):
 
         action_buttons = wx.BoxSizer(wx.HORIZONTAL)
         action_buttons.AddStretchSpacer()
+        action_buttons.Add(self.download_all_btn, 0, wx.RIGHT, 8)
         action_buttons.Add(self.download_btn, 0, wx.RIGHT, 8)
         action_buttons.Add(cancel_btn, 0)
 
@@ -231,6 +238,15 @@ class ItemPickerDialog(wx.Dialog):
             )
             self.item_list.SetFocus()
             return
+        self.EndModal(wx.ID_OK)
+
+    def on_download_all(self, event):
+        """Close with every item ticked, without ticking each one by hand."""
+        if not self.items:
+            self._announce("There is nothing to download.")
+            self.item_list.SetFocus()
+            return
+        self._set_all_selected(True)
         self.EndModal(wx.ID_OK)
 
     def _set_all_selected(self, selected):

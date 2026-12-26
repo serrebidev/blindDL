@@ -139,5 +139,81 @@ class AppleUtilsTokenTests(unittest.TestCase):
         self.assertNotIn("POST", adapter.max_retries.allowed_methods)
 
 
+class AppleLyricsAndTagsTests(unittest.TestCase):
+    _TTML = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:01.50" end="00:03.00">'
+        '<span>Hello</span> <span>world</span></p>'
+        '<p begin="1:02.5" end="1:04.0">Second</p>'
+        '</div></body></tt>'
+    )
+
+    def test_lyrics_include_nested_spans_and_lrc_times(self):
+        metadata = {
+            "id": "1",
+            "attributes": {"hasLyrics": True},
+            "relationships": {"lyrics": {"data": [{
+                "attributes": {"ttml": self._TTML}}]}},
+        }
+        lyrics = appleutils.AppleMusicClientDownloadSongUtils.getlyrics(
+            metadata, appleutils.SyncedLyricsFormat.LRC)
+        self.assertIn("[00:01.50]Hello world", lyrics.synced)
+        self.assertIn("[01:02.50]Second", lyrics.synced)
+        self.assertEqual(lyrics.unsynced, "Hello world\nSecond")
+
+    def test_lyrics_endpoint_is_tried_when_relationship_is_empty(self):
+        metadata = {
+            "id": "1",
+            "attributes": {"hasLyrics": True},
+            "relationships": {"lyrics": {"data": []}},
+        }
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"data": [{"attributes": {"ttml": self._TTML}}]},
+        )
+        api = SimpleNamespace(storefront="us", language="en-US",
+                              client=mock.Mock())
+        api.client.get.return_value = response
+        lyrics = appleutils.AppleMusicClientDownloadSongUtils.getlyrics(
+            metadata, appleutils.SyncedLyricsFormat.LRC,
+            apple_music_api=api)
+        self.assertIn("Hello world", lyrics.synced)
+        url = api.client.get.call_args.args[0]
+        self.assertTrue(url.endswith("/v1/catalog/us/songs/1/lyrics"))
+
+    def test_lyrics_endpoint_failure_returns_none(self):
+        metadata = {
+            "id": "1",
+            "attributes": {"hasLyrics": True},
+            "relationships": {"lyrics": {"data": []}},
+        }
+        api = SimpleNamespace(storefront="us", language="en-US",
+                              client=mock.Mock())
+        api.client.get.side_effect = RuntimeError("404")
+        self.assertIsNone(
+            appleutils.AppleMusicClientDownloadSongUtils.getlyrics(
+                metadata, appleutils.SyncedLyricsFormat.LRC,
+                apple_music_api=api))
+
+    def test_parsedate_accepts_year_only_and_rejects_garbage(self):
+        self.assertEqual(
+            appleutils.AppleMusicClientDownloadSongUtils.parsedate("2020"),
+            appleutils.datetime.datetime(2020, 1, 1))
+        self.assertIsNone(
+            appleutils.AppleMusicClientDownloadSongUtils.parsedate("bad"))
+
+    def test_playlist_tags_do_not_crash_when_track_is_not_listed(self):
+        tags = appleutils.AppleMusicClientDownloadSongUtils.getplaylisttags(
+            {"attributes": {"name": "Mix"},
+             "relationships": {"tracks": {"data": [
+                 {"id": "1"}, {"id": "2"}]}}},
+            {"id": "2", "attributes": {"trackNumber": 2}})
+        self.assertEqual(tags.playlist_track, 2)
+        self.assertEqual(tags.playlist_title, "Mix")
+        empty = appleutils.AppleMusicClientDownloadSongUtils.getplaylisttags(
+            {}, {})
+        self.assertEqual(empty.playlist_track, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

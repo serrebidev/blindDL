@@ -2792,7 +2792,7 @@ class SearchPanel(wx.Panel):
 
     # -- whole albums --------------------------------------------------------
 
-    def _queue_collection_items(self, collections):
+    def _queue_collection_items(self, collections, prompt=True):
         """Read each album's or playlist's track list, then queue or offer."""
         token = self.collection_token = object()
         if len(collections) == 1:
@@ -2803,12 +2803,12 @@ class SearchPanel(wx.Panel):
                 f"Reading {len(collections)} track lists...")
         threading.Thread(
             target=self._resolve_collection_tracks,
-            args=(token, list(collections)),
+            args=(token, list(collections), prompt),
             daemon=True,
             name="blinddl-collection-tracks",
         ).start()
 
-    def _resolve_collection_tracks(self, token, collections):
+    def _resolve_collection_tracks(self, token, collections, prompt=True):
         resolved = []
         errors = []
         for collection in collections:
@@ -2821,9 +2821,11 @@ class SearchPanel(wx.Panel):
                 resolved.append((collection, tracks))
             else:
                 errors.append(f"{collection['title']}: no tracks listed")
-        wx.CallAfter(self._collection_tracks_ready, token, resolved, errors)
+        wx.CallAfter(
+            self._collection_tracks_ready, token, resolved, errors,
+            prompt=prompt)
 
-    def _collection_tracks_ready(self, token, resolved, errors):
+    def _collection_tracks_ready(self, token, resolved, errors, prompt=True):
         if self.closing or token is not self.collection_token:
             return
         if not resolved:
@@ -2837,7 +2839,7 @@ class SearchPanel(wx.Panel):
                     self,
                 )
             return
-        if len(resolved) == 1:
+        if len(resolved) == 1 and prompt:
             # One collection is a list worth reading before it fills the
             # queue, the same way one Archive item is. A release with one
             # track on it is still a release, and used to be the exception:
@@ -3168,6 +3170,11 @@ class SearchPanel(wx.Panel):
         soulseek_item = (
             focused if focused and focused.get("kind") == "soulseek" else None
         )
+        whole_collection = menu.Append(
+            wx.ID_ANY,
+            "Download &whole album" if _is_album_item(focused)
+            else "Download &whole playlist",
+        ) if is_collection_item(focused) else None
         # Everything below is added only when the focused row is the thing it
         # acts on. Six greyed-out Soulseek commands on every row of every
         # search is six items to arrow past to reach Copy URL -- and they sat
@@ -3239,6 +3246,13 @@ class SearchPanel(wx.Panel):
         menu.Bind(wx.EVT_MENU, self.on_play_full_selected, play_full_item)
         menu.Bind(wx.EVT_MENU, self.on_download_selected, download)
         menu.Bind(wx.EVT_MENU, self.on_save_selected, save)
+        if whole_collection is not None:
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda selected: self._queue_collection_items(
+                    [focused], prompt=False),
+                whole_collection,
+            )
         if album_browse is not None:
             menu.Bind(
                 wx.EVT_MENU,

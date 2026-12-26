@@ -512,6 +512,18 @@ class GuiInteractionTests(unittest.TestCase):
         self.assertEqual(dialog.selected_items(), [items[1]])
         dialog.Destroy()
 
+    def test_item_picker_download_all_ticks_every_item(self):
+        items = [
+            {"title": "One", "artist": "Artist", "duration_s": 60},
+            {"title": "Two", "artist": "Artist", "duration_s": 90},
+        ]
+        dialog = ItemPickerDialog(self.host, items, "Album")
+        with mock.patch.object(dialog, "EndModal") as end:
+            dialog.on_download_all(None)
+        end.assert_called_once_with(wx.ID_OK)
+        self.assertEqual(dialog.selected_items(), items)
+        dialog.Destroy()
+
     def test_item_picker_accepts_podcast_specific_columns(self):
         item = {
             "title": "An old episode", "published_date": "2015-04-03",
@@ -4601,6 +4613,29 @@ class GuiInteractionTests(unittest.TestCase):
         queue_collections.assert_called_once_with([album])
         # Nothing reached the queue directly: an album has to be read first.
         self.assertEqual(self.frame.queue.calls, [])
+
+    def test_whole_album_download_skips_the_picker(self):
+        panel = SearchPanel(self.host, self.frame)
+        panel.result_engine = ENGINE_APPLE_MUSIC
+        album = {
+            "title": "Zal and the Simurgh",
+            "kind": "applemusic_album",
+            "url": "https://music.apple.com/us/album/x/9",
+        }
+        tracks = [
+            {"title": f"Track {number}",
+             "url": f"https://music.apple.com/us/song/{number}"}
+            for number in (1, 2)
+        ]
+        with mock.patch.object(ItemPickerDialog, "ShowModal") as shown:
+            panel._collection_tracks_ready(
+                panel.collection_token, [(album, tracks)], [], prompt=False
+            )
+        shown.assert_not_called()
+        self.assertEqual(
+            [(call[0], call[2]) for call in self.frame.queue.calls],
+            [("applemusic", "Track 1"), ("applemusic", "Track 2")],
+        )
 
     def test_album_download_queues_every_track_the_user_keeps(self):
         panel = SearchPanel(self.host, self.frame)
