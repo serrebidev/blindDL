@@ -172,3 +172,14 @@ def test_release_build_installs_and_rechecks_the_local_wheelhouse(
         "--force-reinstall",
         "libtorrent>=2.1.1",
     )
+
+
+def test_the_credential_audit_scans_a_checkout_below_a_build_folder(tmp_path, monkeypatch):
+    from scripts import check_no_arl
+
+    source = tmp_path / "build" / "src"
+    (source / "dist").mkdir(parents=True)
+    (source / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (source / "dist" / "made.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(check_no_arl, "ROOT", source)
+    assert check_no_arl.iter_files() == [source / "main.py"]
