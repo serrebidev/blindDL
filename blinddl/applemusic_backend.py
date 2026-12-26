@@ -15,11 +15,13 @@ or 5.x is installed separately, blindDL prefers it for M4A downloads and
 keeps its dependency environment isolated from blindDL. Without gamdl, the
 built-in yt-dlp/ffmpeg path remains available.
 
-A full track still needs an Apple Music subscription. Export your browser
-cookies while logged in at music.apple.com (Settings, Accounts, Apple Music,
-Copy from browser) and point the cookies file setting at the export. Without
-cookies, search and URL resolution keep working; downloads raise a clear
-error instead.
+A full track from Apple's own stream still needs an Apple Music subscription.
+Export your browser cookies while logged in at music.apple.com (Settings,
+Accounts, Apple Music, Copy from browser) and point the cookies file setting
+at the export. With no cookies file set, downloads use a free fallback: the
+same catalogue metadata identifies the track by ISRC, TIDAL supplies its
+lossless recording, and a YouTube Music match is used when TIDAL does not
+have it. The selected output format is applied to that recording.
 """
 
 import logging
@@ -33,7 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from . import search_kind
+from . import search_kind, tidal_backend, ytdlp_backend
 from .search_kind import (
     ARTIST_SCOPE_ALBUMS,
     ARTIST_SCOPE_ALL,
@@ -1145,6 +1147,260 @@ def _write_lrc(out_path, item):
         pass
 
 
+def _tidal_manifest(track_id, attempts=3):
+    """A full TIDAL manifest, retrying the public gateway's 429 replies."""
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            return tidal_backend.manifest_url(track_id)
+        except Exception as exc:  # noqa: BLE001 - retried before giving up
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(1.5 * (attempt + 1))
+    raise last_error
+
+
+def _best_youtube_match(items, expected_s):
+    """Pick the YouTube result whose duration is closest to the Apple track."""
+    candidates = [item for item in (items or []) if item.get("url")]
+    if not candidates:
+        return None
+
+    def rank(item):
+        duration = item.get("duration")
+        if isinstance(duration, (int, float)) and duration > 0:
+            if expected_s:
+                return (0, abs(duration - expected_s))
+            return (0, duration)
+        return (1, 0)
+
+    return min(candidates, key=rank)
+
+
+def _tidal_free_source(isrc, temp_dir, cancel_event):
+    """Download the free TIDAL FLAC matching *isrc* into *temp_dir*."""
+    track = tidal_backend.track_for_isrc(isrc)
+    if track is None:
+        raise RuntimeError("This recording is not on TIDAL.")
+    manifest = _tidal_manifest(track["id"])
+    dest = os.path.join(temp_dir, "tidal.flac")
+    tidal_backend._ffmpeg_copy(
+        manifest, dest, track.get("duration") or 0, None, cancel_event)
+    if not os.path.isfile(dest) or os.path.getsize(dest) <= 0:
+        raise RuntimeError("TIDAL produced an empty FLAC file.")
+    return dest
+
+
+def _youtube_free_source(attrs, temp_dir, cancel_event, config=None):
+    """Download the best YouTube Music match for an Apple Music track."""
+    query = " - ".join(
+        part for part in ((attrs.get("artistName") or "").strip(),
+                          (attrs.get("name") or "").strip()) if part)
+    if not query:
+        raise RuntimeError("There is not enough metadata to search YouTube Music.")
+    cookie_opts = {
+        "cookies_from_browser": (config or {}).get("cookies_from_browser"),
+        "cookies_file": (config or {}).get("cookies_file"),
+    }
+    items, _title = ytdlp_backend.extract_flat(
+        f"ytsearch5:{query}", **cookie_opts)
+    expected = int(attrs.get("durationInMillis") or 0) // 1000
+    chosen = _best_youtube_match(items, expected)
+    if chosen is None:
+        raise RuntimeError("YouTube Music returned no match.")
+    path = ytdlp_backend.download(
+        chosen["url"], temp_dir, audio_only=True,
+        audio_format=ytdlp_backend.ORIGINAL_FORMAT,
+        cancel_event=cancel_event, **cookie_opts)
+    if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+        raise RuntimeError("YouTube Music produced an empty file.")
+    return path
+
+
+def _convert_free_audio(source, out_path, audio_format):
+    """Convert a free recording into the Apple Music format the user chose."""
+    output_format = (APPLE_OUTPUT_FORMATS.get(audio_format)
+                     or APPLE_OUTPUT_FORMATS["m4a"])
+    if output_format["ext"] == "m4a":
+        codec = (["-c:a", "alac"] if audio_format == "alac"
+                 else ["-c:a", "aac", "-b:a", "256k"])
+        command = (["ffmpeg", "-hide_banner", "-loglevel", "error",
+                    "-nostdin", "-y", "-i", source, "-vn"]
+                   + codec + ["-movflags", "+faststart", out_path])
+        what = "ffmpeg could not convert the free Apple Music track to M4A"
+    else:
+        command = (["ffmpeg", "-hide_banner", "-loglevel", "error",
+                    "-nostdin", "-y", "-i", source, "-vn",
+                    "-c:a", "libmp3lame"]
+                   + list(output_format["ffmpeg_args"]) + [out_path])
+        what = "ffmpeg could not convert the free Apple Music track to MP3"
+    _run_ffmpeg(command, what)
+
+
+def _free_cover_bytes(attrs):
+    url = _amp_artwork_url(attrs.get("artwork"), 1200)
+    if not url:
+        return None
+    try:
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        return response.content
+    except requests.RequestException:
+        return None
+
+
+def _write_free_tags(out_path, attrs):
+    """Write Apple catalogue tags and cover art into a free download."""
+    try:
+        cover = _free_cover_bytes(attrs)
+        title = attrs.get("name") or ""
+        artist = attrs.get("artistName") or ""
+        album = attrs.get("albumName") or ""
+        album_artist = attrs.get("albumArtistName") or artist
+        track = int(attrs.get("trackNumber") or 0)
+        track_total = int(attrs.get("trackCount") or 0)
+        disc = int(attrs.get("discNumber") or 0)
+        disc_total = int(attrs.get("discCount") or 0)
+        date = attrs.get("releaseDate") or ""
+        genre = next((g for g in attrs.get("genreNames") or []
+                      if g and str(g).lower() != "music"), "")
+        composer = attrs.get("composerName") or ""
+        copyright_ = attrs.get("copyright") or ""
+        isrc = attrs.get("isrc") or ""
+        ext = os.path.splitext(out_path)[1].lower()
+        if ext == ".m4a":
+            from mutagen.mp4 import MP4, MP4Cover
+
+            tags = MP4(out_path)
+            if title:
+                tags["\xa9nam"] = [title]
+            if artist:
+                tags["\xa9ART"] = [artist]
+            if album:
+                tags["\xa9alb"] = [album]
+            if album_artist:
+                tags["aART"] = [album_artist]
+            if date:
+                tags["\xa9day"] = [date]
+            if genre:
+                tags["\xa9gen"] = [genre]
+            if composer:
+                tags["\xa9wrt"] = [composer]
+            if copyright_:
+                tags["cprt"] = [copyright_]
+            if track or track_total:
+                tags["trkn"] = [(track, track_total)]
+            if disc or disc_total:
+                tags["disk"] = [(disc, disc_total)]
+            if cover:
+                tags["covr"] = [
+                    MP4Cover(cover, imageformat=MP4Cover.FORMAT_JPEG)]
+            tags.save()
+        elif ext == ".mp3":
+            from mutagen.id3 import (APIC, ID3, TALB, TCON, TDRC, TIT2,
+                                     TPE1, TPE2, TPOS, TRCK, TSRC)
+
+            try:
+                tags = ID3(out_path)
+            except Exception:  # noqa: BLE001 - no ID3 header yet
+                tags = ID3()
+            if title:
+                tags.add(TIT2(encoding=3, text=title))
+            if artist:
+                tags.add(TPE1(encoding=3, text=artist))
+            if album:
+                tags.add(TALB(encoding=3, text=album))
+            if album_artist:
+                tags.add(TPE2(encoding=3, text=album_artist))
+            if date:
+                tags.add(TDRC(encoding=3, text=date))
+            if genre:
+                tags.add(TCON(encoding=3, text=genre))
+            if composer:
+                from mutagen.id3 import TCOM
+                tags.add(TCOM(encoding=3, text=composer))
+            if track or track_total:
+                tags.add(TRCK(encoding=3,
+                              text=f"{track}/{track_total}" if track_total
+                              else str(track)))
+            if disc or disc_total:
+                tags.add(TPOS(encoding=3,
+                              text=f"{disc}/{disc_total}" if disc_total
+                              else str(disc)))
+            if isrc:
+                tags.add(TSRC(encoding=3, text=isrc))
+            if cover:
+                tags.add(APIC(encoding=3, mime="image/jpeg", type=3,
+                              desc="Cover", data=cover))
+            tags.update_to_v23()
+            tags.save(out_path, v2_version=3)
+        else:
+            return
+    except Exception:  # noqa: BLE001 - a tagging failure must not lose audio
+        pass
+
+
+def _download_free_song(metadata, target_dir, audio_format="m4a",
+                        cancel_event=None, config=None):
+    """Save one Apple Music track free, by ISRC on TIDAL or YouTube Music."""
+    attrs = metadata.get("attributes") or {}
+    title = attrs.get("name") or "Unknown title"
+    track_no = attrs.get("trackNumber")
+    if track_no:
+        try:
+            title = f"{int(track_no):02d} {title}"
+        except (TypeError, ValueError):
+            pass
+    output_format = (APPLE_OUTPUT_FORMATS.get(audio_format)
+                     or APPLE_OUTPUT_FORMATS["m4a"])
+    os.makedirs(target_dir, exist_ok=True)
+    out_path = _unique_out_path(os.path.join(
+        target_dir, f"{_safe_name(title)}.{output_format['ext']}"))
+    tmp_dir = tempfile.mkdtemp(prefix="blinddl-am-free-")
+    try:
+        errors = []
+        source = None
+        try:
+            isrc = str(attrs.get("isrc") or "").strip()
+            if not isrc:
+                raise RuntimeError("Apple Music gave no ISRC for this track.")
+            source = _tidal_free_source(isrc, tmp_dir, cancel_event)
+        except ytdlp_backend.DownloadCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - YouTube is the fallback
+            if cancel_event is not None and cancel_event.is_set():
+                raise
+            errors.append(f"TIDAL: {exc}")
+        if source is None:
+            try:
+                source = _youtube_free_source(
+                    attrs, tmp_dir, cancel_event, config)
+            except ytdlp_backend.DownloadCancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reported below
+                if cancel_event is not None and cancel_event.is_set():
+                    raise
+                errors.append(f"YouTube Music: {exc}")
+        if source is None:
+            raise RuntimeError(
+                "No free recording was found (" + "; ".join(errors) + ").")
+        _check_cancelled(cancel_event)
+        _convert_free_audio(source, out_path, audio_format)
+        if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
+            raise RuntimeError(
+                "The free Apple Music download produced an empty file.")
+        _write_free_tags(out_path, attrs)
+        return out_path
+    except BaseException:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def _download_song(api, itunes_api, metadata, playlist_metadata, target_dir,
                    cancel_event=None, audio_format="m4a"):
     """Download one song's HLS stream, decrypt it, tag it, and save it.
@@ -1241,9 +1497,12 @@ def _download_song(api, itunes_api, metadata, playlist_metadata, target_dir,
 def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
     """Download an Apple Music song, album, or playlist in-process.
 
-    Requires configured Apple Music cookies with a media-user-token (an
-    active subscription). A single song lands in ``out_dir``; album and
-    playlist tracks land in a subfolder named after the release.
+    A configured Apple Music cookies file with a media-user-token (an active
+    subscription) downloads from Apple's own stream. With no cookies file
+    set, the same catalogue metadata drives the free fallback: TIDAL's
+    lossless recording by ISRC, then a YouTube Music match. A single song
+    lands in ``out_dir``; album and playlist tracks land in a subfolder
+    named after the release.
     """
     os.makedirs(out_dir, exist_ok=True)
     info = parse_apple_url(url)
@@ -1266,7 +1525,17 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
                 url, out_dir, config, cancel_event=cancel_event
             )
 
-    api, itunes_api = _authenticated_api(config)
+    free_mode = not cookies_path
+    if free_mode:
+        if info.get("library"):
+            raise RuntimeError(
+                "Apple Music library links need your Apple Music cookies. "
+                "Use a catalog link, or export cookies from music.apple.com "
+                "(Settings, Accounts, Apple Music).")
+        api = _anonymous_api(_storefront_for(info, config))
+        itunes_api = None
+    else:
+        api, itunes_api = _authenticated_api(config)
     if progress_cb is not None and (media_type == "song"
                                     or info.get("sub_id")):
         progress_cb(0, 1)
@@ -1281,10 +1550,14 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
                     "so it cannot be downloaded.")
             media_id = catalog_id
         metadata = _catalog_song(api, media_id)
-        result = _download_song(
-            api, itunes_api, metadata, None, out_dir, cancel_event,
-            audio_format=audio_format,
-        )
+        if free_mode:
+            result = _download_free_song(
+                metadata, out_dir, audio_format, cancel_event, config)
+        else:
+            result = _download_song(
+                api, itunes_api, metadata, None, out_dir, cancel_event,
+                audio_format=audio_format,
+            )
         if progress_cb is not None:
             progress_cb(1, 1)
         return result
@@ -1319,11 +1592,15 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
             continue
         try:
             metadata = _catalog_song(api, catalog_id)
-            playlist_metadata = _collection_with_track_metadata(
-                collection, track, metadata)
-            _download_song(api, itunes_api, metadata, playlist_metadata,
-                           target_dir, cancel_event,
-                           audio_format=audio_format)
+            if free_mode:
+                _download_free_song(
+                    metadata, target_dir, audio_format, cancel_event, config)
+            else:
+                playlist_metadata = _collection_with_track_metadata(
+                    collection, track, metadata)
+                _download_song(api, itunes_api, metadata, playlist_metadata,
+                               target_dir, cancel_event,
+                               audio_format=audio_format)
             downloaded += 1
             if progress_cb is not None:
                 progress_cb(downloaded, total_tracks)

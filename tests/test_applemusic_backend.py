@@ -338,11 +338,35 @@ class AppleMusicCookieTests(unittest.TestCase):
         self.assertEqual(cookies,
                          {"foo": "bar", "media-user-token": "token123"})
 
-    def test_download_requires_cookies(self):
-        with self.assertRaises(RuntimeError) as ctx:
-            applemusic_backend.download(
-                "https://music.apple.com/us/song/1", "out", {})
-        self.assertIn("cookies", str(ctx.exception).lower())
+    def test_download_without_cookies_uses_free_fallback(self):
+        api = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_anonymous_api",
+                                   return_value=api) as anon, \
+                 mock.patch.object(
+                     applemusic_backend, "_catalog_song",
+                     return_value={"data": [{"id": "1",
+                                                "attributes": {"name": "One"}}]}), \
+                 mock.patch.object(
+                     applemusic_backend, "_download_free_song",
+                     return_value="song.m4a") as free, \
+                 mock.patch("blinddl.gamdl_backend.available",
+                            return_value=False):
+                result = applemusic_backend.download(
+                    "https://music.apple.com/us/song/1", tmp, {})
+        self.assertEqual(result, "song.m4a")
+        anon.assert_called_once()
+        free.assert_called_once()
+
+    def test_free_mode_rejects_library_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("blinddl.gamdl_backend.available",
+                            return_value=False):
+                with self.assertRaisesRegex(RuntimeError,
+                                            "library links need your Apple"):
+                    applemusic_backend.download(
+                        "https://music.apple.com/us/library-songs/456",
+                        tmp, {})
 
     def test_download_requires_media_user_token(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -942,6 +966,147 @@ class AppleMusicFixTests(unittest.TestCase):
             self.assertIn("-decryption_keys", command)
             self.assertIn(f"{'22' * 16}={'11' * 16}", command)
             self.assertTrue(os.path.isfile(out))
+
+
+class AppleMusicFreeDownloadTests(unittest.TestCase):
+    def _attrs(self):
+        return {
+            "name": "Three", "trackNumber": 3, "isrc": "USX123456789",
+            "artistName": "Artist", "durationInMillis": 180000,
+        }
+
+    def test_free_song_prefers_tidal_and_downloads_requested_format(self):
+        attrs = self._attrs()
+
+        def fake_tidal(isrc, tmp_dir, cancel_event):
+            path = os.path.join(tmp_dir, "source.flac")
+            with open(path, "wb") as handle:
+                handle.write(b"flac")
+            return path
+
+        def fake_convert(source, out_path, audio_format):
+            with open(out_path, "wb") as handle:
+                handle.write(b"m4a")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_tidal_free_source",
+                                   side_effect=fake_tidal) as tidal, \
+                 mock.patch.object(applemusic_backend, "_convert_free_audio",
+                                   side_effect=fake_convert), \
+                 mock.patch.object(applemusic_backend, "_write_free_tags") as tags:
+                result = applemusic_backend._download_free_song(
+                    {"attributes": attrs}, tmp, "m4a")
+                self.assertEqual(os.path.basename(result), "03 Three.m4a")
+                self.assertTrue(os.path.isfile(result))
+            self.assertEqual(tidal.call_args.args[0], "USX123456789")
+            tags.assert_called_once_with(result, attrs)
+
+    def test_free_song_falls_back_to_youtube_when_tidal_fails(self):
+        attrs = self._attrs()
+
+        def fake_youtube(attrs_arg, tmp_dir, cancel_event, config):
+            path = os.path.join(tmp_dir, "youtube.webm")
+            with open(path, "wb") as handle:
+                handle.write(b"opus")
+            return path
+
+        def fake_convert(source, out_path, audio_format):
+            with open(out_path, "wb") as handle:
+                handle.write(b"mp3")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_tidal_free_source",
+                                   side_effect=RuntimeError("not on TIDAL")), \
+                 mock.patch.object(applemusic_backend, "_youtube_free_source",
+                                   side_effect=fake_youtube) as youtube, \
+                 mock.patch.object(applemusic_backend, "_convert_free_audio",
+                                   side_effect=fake_convert), \
+                 mock.patch.object(applemusic_backend, "_write_free_tags"):
+                result = applemusic_backend._download_free_song(
+                    {"attributes": attrs}, tmp, "mp3_320")
+            self.assertTrue(result.endswith("03 Three.mp3"))
+            youtube.assert_called_once()
+
+    def test_free_song_reports_both_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_tidal_free_source",
+                                   side_effect=RuntimeError("not on TIDAL")), \
+                 mock.patch.object(applemusic_backend, "_youtube_free_source",
+                                   side_effect=RuntimeError("no match")):
+                with self.assertRaisesRegex(
+                        RuntimeError,
+                        "TIDAL: not on TIDAL; YouTube Music: no match"):
+                    applemusic_backend._download_free_song(
+                        {"attributes": self._attrs()}, tmp, "m4a")
+
+    def test_free_conversion_uses_the_requested_apple_format(self):
+        with mock.patch.object(applemusic_backend, "_run_ffmpeg") as run:
+            applemusic_backend._convert_free_audio(
+                "in.flac", "out.m4a", "alac")
+            alac = run.call_args.args[0]
+            self.assertIn("alac", alac)
+            self.assertIn("out.m4a", alac)
+            applemusic_backend._convert_free_audio(
+                "in.flac", "out.m4a", "m4a")
+            m4a = run.call_args.args[0]
+            self.assertIn("aac", m4a)
+            self.assertIn("256k", m4a)
+            applemusic_backend._convert_free_audio(
+                "in.flac", "out.mp3", "mp3_v0")
+            mp3 = run.call_args.args[0]
+            self.assertIn("libmp3lame", mp3)
+            self.assertIn("-q:a", mp3)
+
+    def test_free_album_download_uses_anonymous_api_and_subfolder(self):
+        api = mock.Mock()
+        api.client.get.return_value = _response({"data": [{
+            "attributes": {"name": "Album"},
+            "relationships": {"tracks": {"data": [
+                {"id": "1", "attributes": {"playParams": {"catalogId": "1"}}},
+                {"id": "2", "attributes": {"playParams": {"catalogId": "2"}}},
+            ]}},
+        }]})
+        progress = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_anonymous_api",
+                                   return_value=api), \
+                 mock.patch.object(applemusic_backend, "_catalog_song",
+                                   side_effect=[{"attributes": {"name": "One"}},
+                                                {"attributes": {"name": "Two"}}]), \
+                 mock.patch.object(applemusic_backend, "_download_free_song",
+                                   side_effect=[RuntimeError("bad track"),
+                                                "ok"]) as free, \
+                 mock.patch("blinddl.gamdl_backend.available",
+                            return_value=False), \
+                 mock.patch.object(applemusic_backend, "_authenticated_api") \
+                 as authenticated:
+                result = applemusic_backend.download(
+                    "https://music.apple.com/us/album/x/9", tmp, {},
+                    progress_cb=lambda done, total: progress.append(
+                        (done, total)))
+        self.assertEqual(result, os.path.join(tmp, "Album"))
+        self.assertEqual(progress, [(1, 2), (2, 2)])
+        self.assertEqual(free.call_count, 2)
+        authenticated.assert_not_called()
+
+    def test_best_youtube_match_picks_closest_duration(self):
+        items = [
+            {"url": "https://youtu.be/live", "duration": 3600},
+            {"url": "https://youtu.be/song", "duration": 201},
+            {"url": "https://youtu.be/short", "duration": 30},
+            {"url": "https://youtu.be/unknown"},
+        ]
+        chosen = applemusic_backend._best_youtube_match(items, 200)
+        self.assertEqual(chosen["url"], "https://youtu.be/song")
+
+    def test_tidal_manifest_retries_a_transient_failure(self):
+        with mock.patch.object(
+                applemusic_backend.tidal_backend, "manifest_url",
+                side_effect=[RuntimeError("429"), "https://example.test/a.mpd"]
+        ) as manifest, mock.patch.object(applemusic_backend.time, "sleep"):
+            url = applemusic_backend._tidal_manifest(5)
+        self.assertEqual(url, "https://example.test/a.mpd")
+        self.assertEqual(manifest.call_count, 2)
 
 
 if __name__ == "__main__":

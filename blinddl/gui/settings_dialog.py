@@ -1245,6 +1245,12 @@ class SettingsDialog(wx.Dialog):
             ),
             "Apple Music cookies file",
         )
+        self.am_cookies_picker.SetHelpText(
+            "Optional. With cookies from a signed-in music.apple.com account, "
+            "blindDL downloads Apple's own AAC or ALAC stream. With no cookies "
+            "file set, blindDL downloads the same track free: TIDAL's lossless "
+            "recording by ISRC, then a YouTube Music match when needed."
+        )
         self.am_from_browser = wx.Button(page, label="&Copy from browser")
         self.am_from_browser.SetName("Copy Apple Music cookies from browser")
         self.am_from_browser.SetHelpText(
@@ -1352,9 +1358,10 @@ class SettingsDialog(wx.Dialog):
             "Apple Music output format",
         )
         self.am_format_choice.SetHelpText(
-            "M4A keeps Apple's AAC untouched. ALAC asks for lossless audio "
-            "in an M4A container. MP3 re-encodes it through LAME; V0 is "
-            "roughly the same bitrate as the original."
+            "M4A keeps Apple's AAC untouched, or encodes AAC for a free "
+            "download. ALAC asks for lossless audio in an M4A container. MP3 "
+            "re-encodes it through LAME; V0 is roughly the same bitrate as "
+            "the original. Free downloads are converted into the chosen format."
         )
         _row(sizer, am_format_label, self.am_format_choice)
 
