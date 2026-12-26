@@ -297,7 +297,7 @@ class AppleMusicExtractTests(unittest.TestCase):
                 "attributes": {"name": "Mix"},
                 "relationships": {"tracks": {"data": [
                     {"id": "100", "attributes": {
-                        "name": "A", "artistName": "X",
+                        "name": "A", "albumName": "An album", "artistName": "X",
                         "durationInMillis": 200000}},
                     {"id": "101", "attributes": {"name": "B"}},
                 ]}},

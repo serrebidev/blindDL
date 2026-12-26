@@ -7,8 +7,10 @@ That repository was deleted in August 2026 — the URL now returns 404 and the
 project was never published to PyPI — which broke every blindDL build. The
 code is kept here so Side B search and downloads keep working.
 
-Nothing in here is modified. Fixes go upstream if the project ever returns;
-until then blindDL maintains it. Its dependencies (`httpx`, `pydantic`,
+blindDL maintains it: fixes go upstream if the project ever returns. The YouTube
+Music match no longer searches by ISRC (it answers with unrelated songs) and
+needs the title to match, `audio_format` picks M4A when asked, and a playlist
+track keeps its own album details when the album lookup fails. Its dependencies (`httpx`, `pydantic`,
 `pydantic-settings`, `questionary`, `rich`, `ytmusicapi`, `mutagen`, `yt-dlp`)
 are declared in blindDL's own `requirements.txt` and `pyproject.toml`.
 

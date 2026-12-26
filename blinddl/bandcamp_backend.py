@@ -69,11 +69,7 @@ def search(query, config=None, order=None):
 
     The endpoint exposes no sort, so ``order`` is accepted and ignored.
     """
-    try:
-        data = _api_get(
-            "/fuzzysearch/1/app_autocomplete", {"q": query})
-    except Exception:
-        return []
+    data = _api_get("/fuzzysearch/1/app_autocomplete", {"q": query})
     return [_item_from_result(r) for r in data.get("results", [])
             if r.get("type") in ("a", "t", "b") and r.get("id")]
 

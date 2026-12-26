@@ -39,7 +39,7 @@ import tempfile
 import threading
 import time
 import defusedxml.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
@@ -266,8 +266,13 @@ def _timestamp(value):
     if not text:
         return 0
     try:
-        return datetime.fromisoformat(text).timestamp()
-    except ValueError:
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            # These sites mean UTC. Read as local time, a new upload west of
+            # it would be dated in the future and lose its age.
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.timestamp()
+    except (OverflowError, ValueError):
         return 0
 
 
@@ -280,7 +285,7 @@ def _pubdate(value):
         parsed = parsedate_to_datetime(text)
         if parsed.tzinfo is None:
             # A date that names no zone is GMT in RSS, not local time.
-            parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
         return parsed.timestamp()
     except (TypeError, ValueError):
         return _timestamp(text)

@@ -131,7 +131,12 @@ def safe_folder(name):
     """
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name or ""))
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    return cleaned[:120]
+    # Cut first: Windows cannot open a folder whose name ends in a space.
+    cleaned = cleaned[:120].rstrip(" .")
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)",
+                    cleaned.split(".")[0].strip()):
+        cleaned = f"_{cleaned}"  # Windows device names
+    return cleaned
 
 
 class DownloadItem:
@@ -498,6 +503,7 @@ class DownloadQueue:
                 item.add_action = ADD_QUEUED
                 self.items.append(item)
                 self._key_index.setdefault(key, []).append(item)
+                self._known_statuses[item.id] = None  # counted by _notify
                 changed = True
 
             if self._batch_depth:
@@ -855,7 +861,11 @@ class DownloadQueue:
                 self._status_counts[item.status] += 1
 
     def _record_status_locked(self, item):
-        previous = self._known_statuses.get(item.id)
+        # A row cleared between finishing and this report is not in the list
+        # any more, and counting it would leave the totals wrong for good.
+        if item.id not in self._known_statuses:
+            return
+        previous = self._known_statuses[item.id]
         if previous == item.status:
             return
         if previous in self._status_counts:
@@ -998,6 +1008,9 @@ class DownloadQueue:
             item.resumed_seed = True
         elif status in FINISHED_STATUSES:
             item.status = status
+            # Nothing is being uploaded without the engine, and a row marked
+            # as seeding can be neither removed nor retried.
+            item.seeding = False
         else:
             item.status = STATUS_ERROR
             item.error = f"Could not restore unknown download status: {status}"
@@ -1180,8 +1193,6 @@ class DownloadQueue:
                     item.error = str(exc)
             item.speed = ""
             item.eta = ""
-            if item.status == STATUS_PAUSED:
-                item.cancel_event.set()
             self._save_state()
             self._notify(item)
 

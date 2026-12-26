@@ -127,12 +127,16 @@ def stream_for_deezer(track_id):
 
 def _best_flac_stream(source):
     """Index of the highest-resolution FLAC rendition in *source*."""
-    completed = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries",
-         "stream=index,codec_name,sample_rate,bits_per_raw_sample",
-         "-of", "json", source],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        completed = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=index,codec_name,sample_rate,bits_per_raw_sample",
+             "-of", "json", source],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except FileNotFoundError:
+        raise RuntimeError("ffprobe was not found.") from None
     streams = [
         stream for stream in json.loads(completed.stdout or "{}").get(
             "streams", ())

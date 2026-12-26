@@ -26,7 +26,7 @@ from ..downloader import (
     STATUS_PAUSED,
     STATUS_QUEUED,
 )
-from ..runtime import open_file, open_folder
+from ..runtime import open_file, open_folder, open_or_announce
 from .description_dialog import (
     ACTION_DOWNLOAD,
     ACTION_MAKE,
@@ -401,12 +401,13 @@ class DownloadsPanel(wx.Panel):
     def on_open(self, event, control=None):
         items = self._selected_items(control or self.finished_list)
         if len(items) == 1 and (path := self._result_path(items[0])):
-            open_file(path)
+            open_or_announce(open_file, path, self.frame.announce)
 
     def on_show_folder(self, event, control=None):
         items = self._selected_items(control or self.finished_list)
         if len(items) == 1 and (path := self._result_path(items[0])):
-            open_folder(path if os.path.isdir(path) else os.path.dirname(path))
+            folder = path if os.path.isdir(path) else os.path.dirname(path)
+            open_or_announce(open_folder, folder, self.frame.announce)
 
     def _removable(self, items):
         """The selected rows that are neither running nor still seeding."""

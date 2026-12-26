@@ -47,7 +47,6 @@ class Settings(BaseSettings):
     yt_single_duration_threshold: int = 600  # skip Deezer enrichment for YouTube tracks longer than this (seconds)
 
     # --- Duration tolerances (seconds) used by the YouTube search passes ---
-    isrc_duration_tolerance: int = 5
     title_duration_tolerance: int = 8
     channel_duration_tolerance: int = 8
 

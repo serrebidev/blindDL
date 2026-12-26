@@ -9,6 +9,7 @@ from collections import deque
 from contextlib import nullcontext
 import logging
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -26,7 +27,6 @@ with mock.patch("logging.FileHandler", return_value=logging.NullHandler()):
         adult_backend,
         applemusic_backend,
         archive_backend,
-        browser_cookies,
         deezer_backend,
         musicdl_backend,
         podcast_archiver,
@@ -49,6 +49,7 @@ with mock.patch("logging.FileHandler", return_value=logging.NullHandler()):
         STATUS_QUEUED,
     )
     from blinddl import config as config_module
+    from blinddl.browser_session import BrowserSessionError
     from blinddl.saved_queue import SavedQueue
     from blinddl.config import DEFAULTS
     from blinddl.gui.downloads_panel import DownloadsPanel
@@ -834,6 +835,22 @@ class GuiInteractionTests(unittest.TestCase):
             self.assertEqual(frame.queue.folders, ["X"])
             self.assertEqual(panel.list.GetItemCount(), 0)
             self.assertEqual(frame.saved.all(), [])
+        finally:
+            panel.shutdown()
+            panel.Destroy()
+
+    def test_the_queue_menu_acts_on_the_row_the_keyboard_is_on(self):
+        frame = self.frame
+        frame.saved.add(
+            {"id": "deezer:1", "kind": "deezer", "title": "A track",
+             "url": "https://www.deezer.com/track/1"}, ENGINE_DEEZER)
+        panel = QueuePanel(self.host, frame)
+        try:
+            panel.list.Select(0, False)
+            panel.list.Focus(0)
+            with mock.patch.object(panel.list, "PopupMenu"):
+                panel.on_menu(None)
+            self.assertEqual(panel._selected_rows(), [0])
         finally:
             panel.shutdown()
             panel.Destroy()
@@ -5181,23 +5198,27 @@ class GuiInteractionTests(unittest.TestCase):
         )
         dialog.Destroy()
 
-    def test_failed_cookie_export_removes_secure_temporary_file(self):
+    def test_failed_cookie_export_is_shown_and_can_be_tried_again(self):
         config = _SettingsConfig()
         dialog = SettingsDialog(self.host, config)
-        descriptor, path = tempfile.mkstemp(suffix=".txt")
-
+        calls = queue.Queue()
         with (
-            mock.patch("tempfile.mkstemp", return_value=(descriptor, path)),
             mock.patch(
-                "blinddl.browser_cookies.export_apple_music_cookies",
-                side_effect=browser_cookies.CookieExportError(["firefox: locked"]),
+                "blinddl.browser_session.export_apple_music_cookies",
+                side_effect=BrowserSessionError("Chrome: is open"),
+            ),
+            mock.patch.object(
+                wx, "CallAfter", side_effect=lambda *call: calls.put(call)
             ),
             mock.patch.object(wx, "MessageBox") as message_box,
         ):
             dialog._on_am_copy_cookies(None)
+            function, *args = calls.get(timeout=5)
+            function(*args)
 
-        self.assertFalse(os.path.exists(path))
-        message_box.assert_called_once()
+        self.assertIn("Chrome: is open", message_box.call_args.args[0])
+        self.assertTrue(dialog.am_from_browser.IsEnabled())
+        self.assertFalse(config.get("apple_music_cookies"))
         dialog.Destroy()
 
     def test_soulseek_settings_save_credentials_sharing_and_extra_folders(self):

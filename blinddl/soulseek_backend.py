@@ -1289,7 +1289,9 @@ class _Service:
         try:
             os.makedirs(os.path.dirname(os.path.abspath(self._history_path)), exist_ok=True)
             with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-                json.dump(document, handle, indent=2, ensure_ascii=False)
+                # Escaped, because a message can hold half a surrogate pair,
+                # which UTF-8 refuses to write.
+                json.dump(document, handle, indent=2)
                 handle.flush()
                 os.fsync(handle.fileno())
             try:

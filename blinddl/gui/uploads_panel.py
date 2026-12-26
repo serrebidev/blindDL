@@ -16,7 +16,7 @@ import os
 import wx
 
 from .. import soulseek_backend, torrent_engine
-from ..runtime import open_folder
+from ..runtime import open_folder, open_or_announce
 from .listctrl import ListCtrl, restore_rows
 
 
@@ -339,7 +339,8 @@ class UploadsPanel(wx.Panel):
         rows = self._selected(control)
         if len(rows) == 1 and rows[0].get("path"):
             path = os.path.abspath(rows[0]["path"])
-            open_folder(path if os.path.isdir(path) else os.path.dirname(path))
+            folder = path if os.path.isdir(path) else os.path.dirname(path)
+            open_or_announce(open_folder, folder, self.frame.announce)
 
     def on_remove(self, event=None, control=None):
         rows = self._selected(control)

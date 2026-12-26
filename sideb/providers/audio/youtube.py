@@ -29,7 +29,13 @@ _YT_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_TRANSLATOR = str.maketrans("", "", string.punctuation)
+_TRANSLATOR = str.maketrans("", "", string.punctuation + "‘’“”–—…")
+
+# The two catalogues credit guests differently, so they say nothing about the song.
+_FEATURING_RE = re.compile(r"\s*[(\[](?:feat|ft|featuring|with)\b[^)\]]*[)\]]", re.IGNORECASE)
+
+# blindDL: how close in length a song credited to another artist must be.
+_OTHER_ARTIST_TOLERANCE = 3
 
 # Artist name -> YouTube Music channel id, for the whole process. The answer
 # does not change between tracks, and finding it costs a search, an artist
@@ -49,15 +55,17 @@ def _normalize(text: str) -> str:
 
 def _clean_yt_title(title: str) -> str:
     """Strip common YouTube suffixes so we can compare against canonical title."""
-    cleaned = _YT_SUFFIX_RE.sub("", title).strip()
+    cleaned = _FEATURING_RE.sub("", _YT_SUFFIX_RE.sub("", title)).strip()
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned
 
 
 def _titles_match(track_title: str, yt_title: str) -> bool:
     """Check if the cleaned/normalized YouTube title matches the track title."""
-    a = _normalize(track_title)
+    a = _normalize(_clean_yt_title(track_title))
     b = _normalize(_clean_yt_title(yt_title))
+    if not a or not b:  # nothing but punctuation, which is in every title
+        return track_title.strip() == yt_title.strip()
     return a == b or a in b or b in a
 
 
@@ -79,21 +87,21 @@ class YouTubeAudio:
         *,
         cookies_file: Path | None = None,
         cookies_from_browser: str | None = None,
-        isrc_tolerance: int = 5,
         title_tolerance: int = 8,
         channel_tolerance: int = 8,
         proxy: str | None = None,
         user_agent: str | None = None,
         concurrent_fragments: int = 5,
+        audio_format: str = "opus",
     ) -> None:
         self._cookies_file = cookies_file
         self._cookies_from_browser = cookies_from_browser
-        self._isrc_tol = isrc_tolerance
         self._title_tol = title_tolerance
         self._channel_tol = channel_tolerance
         self._proxy = proxy
         self._user_agent = user_agent
         self._concurrent_fragments = concurrent_fragments
+        self._audio_format = audio_format
         self._yt = YTMusic()
         # Shared, because callers build one of these per track: an
         # instance-scoped memo never saw a second look-up, so every track of
@@ -110,10 +118,8 @@ class YouTubeAudio:
         return await asyncio.to_thread(self._search_video_id, track)
 
     def _search_video_id(self, track: Track) -> str | None:
-        vid = self._search_by_isrc(track)
-        if vid:
-            return vid
-
+        # blindDL: no ISRC pass. YouTube Music does not index ISRCs and answers
+        # one with unrelated songs, any of which may be the right length.
         vid = self._search_in_artist_channel(track)
         if vid:
             return vid
@@ -144,9 +150,10 @@ class YouTubeAudio:
         result: dict,
         track: Track,
         dur_tol: int,
-    ) -> tuple[int, bool, int] | None:
-        """Score a search result. Returns (title_score, artist_match, dur_delta)
-        or None if the result fails minimum criteria."""
+    ) -> tuple[bool, int, int] | None:
+        """Score a search result, higher being better. Returns
+        (artist_match, title_score, -dur_delta) or None if the result fails
+        minimum criteria."""
         vid = result.get("videoId")
         if not vid:
             return None
@@ -157,7 +164,9 @@ class YouTubeAudio:
         title_ok = _titles_match(track.title, yt_title)
         artist_ok = _artist_in_result(track.artist.name, yt_artists)
 
-        if not title_ok and not artist_ok:
+        # blindDL: the artist alone is not enough, or a song missing from the
+        # results is saved as whichever of the artist's others is as long.
+        if not title_ok:
             return None
 
         if dur and track.duration:
@@ -167,8 +176,13 @@ class YouTubeAudio:
         else:
             delta = 0
 
-        title_score = 2 if _normalize(track.title) == _normalize(_clean_yt_title(yt_title)) else 1
-        return (title_score, artist_ok, delta)
+        title_score = 2 if (_normalize(_clean_yt_title(track.title))
+                            == _normalize(_clean_yt_title(yt_title))) else 1
+        if not artist_ok and not (
+            title_score == 2 and dur and delta <= _OTHER_ARTIST_TOLERANCE
+        ):
+            return None  # the same name in another alphabet, or a cover
+        return (artist_ok, title_score, -delta)
 
     @staticmethod
     def _best_result(
@@ -177,7 +191,7 @@ class YouTubeAudio:
         dur_tol: int,
     ) -> str | None:
         """Score all results and return the videoId of the best match."""
-        scored: list[tuple[tuple[int, bool, int], str]] = []
+        scored: list[tuple[tuple[bool, int, int], str]] = []
         for r in results:
             s = YouTubeAudio._score_result(r, track, dur_tol)
             if s:
@@ -185,33 +199,10 @@ class YouTubeAudio:
 
         if not scored:
             return None
-        scored.sort(key=lambda x: (x[0][0], x[0][1], -x[0][2]), reverse=True)
+        scored.sort(key=lambda x: x[0], reverse=True)
         return scored[0][1]
 
-    # ---- Pass 1: ISRC search -------------------------------------------
-
-    def _search_by_isrc(self, track: Track) -> str | None:
-        """Search by ISRC code — globally unique per recording."""
-        if not track.isrc:
-            return None
-        try:
-            results = self._yt.search(f"ISRC:{track.isrc}", filter="songs", limit=5)
-            for r in results:
-                vid = r.get("videoId")
-                if not vid:
-                    continue
-                dur = r.get("duration_seconds") or 0
-                if dur and track.duration:
-                    delta = abs(int(dur) - track.duration)
-                    if delta <= self._isrc_tol:
-                        return vid
-                else:
-                    return vid
-        except Exception:
-            pass
-        return None
-
-    # ---- Pass 2: Artist channel search ---------------------------------
+    # ---- Pass 1: Artist channel search ---------------------------------
 
     def _search_in_artist_channel(self, track: Track) -> str | None:
         """Resolve the artist's official YTMusic channel and match by title
@@ -226,19 +217,19 @@ class YouTubeAudio:
                 return None
             pl_data = self._yt.get_playlist(songs_pl_id, limit=500)
             tol = max(self._channel_tol, int(track.duration * 0.15))
-            scored: list[tuple[tuple[int, bool, int], str]] = []
+            scored: list[tuple[tuple[bool, int, int], str]] = []
             for t in pl_data.get("tracks", []):
                 s = self._score_result(t, track, tol)
                 if s:
                     scored.append((s, t["videoId"]))
             if not scored:
                 return None
-            scored.sort(key=lambda x: (x[0][0], x[0][1], -x[0][2]), reverse=True)
+            scored.sort(key=lambda x: x[0], reverse=True)
             return scored[0][1]
         except Exception:
             return None
 
-    # ---- Pass 3: Title+artist search -----------------------------------
+    # ---- Pass 2: Title+artist search -----------------------------------
 
     def _search_title(self, track: Track) -> str | None:
         """Search with title+artist query, filter=songs. Match by title,
@@ -365,6 +356,8 @@ class YouTubeAudio:
             "/140"
             "/bestaudio"
         )
+        if self._audio_format == "m4a":
+            audio_format_str = "bestaudio[ext=m4a]/140/" + audio_format_str
         ydl_opts: dict[str, Any] = {
             "format": audio_format_str,
             "outtmpl": str(dest.with_suffix("")) + ".%(ext)s",
@@ -412,7 +405,8 @@ class YouTubeAudio:
             ydl.download([video_url])
 
         # Find whatever file yt-dlp produced — keep the native container
-        candidates = list(dest.parent.glob(dest.stem + ".*"))
+        candidates = [path for path in dest.parent.glob(dest.stem + ".*")
+                      if path.suffix not in (".part", ".ytdl")]
         if candidates:
             return candidates[0]
         raise FileNotFoundError(f"yt-dlp did not produce an output file for {track.title}")

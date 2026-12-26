@@ -23,6 +23,8 @@ import sys
 
 from yt_dlp.cookies import extract_cookies_from_browser
 
+from .app_bound import host_matches
+
 # yt-dlp browser key -> human label.
 _BROWSER_LABELS = {
     "brave": "Brave",
@@ -254,8 +256,8 @@ def candidate_browsers(preferred=None):
 def _has_apple_music_token(jar):
     """True when the jar holds a ``media-user-token`` for music.apple.com."""
     for cookie in jar:
-        if cookie.name == "media-user-token" and cookie.domain.endswith(
-            "music.apple.com"
+        if cookie.name == "media-user-token" and host_matches(
+            cookie.domain, ("music.apple.com",)
         ):
             return True
     return False
@@ -395,8 +397,7 @@ def export_apple_music_cookies(dest_path, preferred=None):
 def extract_cookie_value(name, domains, preferred=None):
     """Return ``(value, label)`` for the first browser with a matching cookie.
 
-    ``domains`` are domain suffixes matched against each cookie's domain
-    (``cookie.domain.endswith(suffix)``). Raises :class:`CookieExportError`
+    ``domains`` are matched whole or as a parent domain. Raises :class:`CookieExportError`
     when no browser carries the cookie -- used for single-token sign-ins like
     Deezer's ``arl``.
     """
@@ -415,9 +416,7 @@ def extract_cookie_value(name, domains, preferred=None):
                 errors.append(f"{label}: {_explain(exc)}")
             continue
         for cookie in jar:
-            if cookie.name == name and any(
-                cookie.domain.endswith(domain) for domain in domains
-            ):
+            if cookie.name == name and host_matches(cookie.domain, domains):
                 return cookie.value, label
         # The token may be a v20 row the plain read dropped; let the elevated
         # helper try this browser before giving up on it.
@@ -447,9 +446,7 @@ def _extract_app_bound_value(candidates, name, domains, errors):
         jar = MozillaCookieJar(tmp_path)
         jar.load(ignore_discard=True, ignore_expires=True)
         for cookie in jar:
-            if cookie.name == name and any(
-                cookie.domain.endswith(domain) for domain in domains
-            ):
+            if cookie.name == name and host_matches(cookie.domain, domains):
                 return cookie.value, label
         errors.append(f"{label}: no {name} cookie for {', '.join(domains)}")
         return None, None

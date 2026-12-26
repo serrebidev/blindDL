@@ -23,7 +23,7 @@ from .. import (
 )
 from ..config import Config
 from ..downloader import DownloadQueue, STATUS_DONE, STATUS_ERROR
-from ..runtime import open_folder
+from ..runtime import open_folder, open_or_announce
 from ..saved_queue import SavedQueue
 from .. import subscriptions
 from ..subscriptions import SubscriptionStore
@@ -805,8 +805,12 @@ class MainFrame(wx.Frame):
 
     def on_open_folder(self, event):
         path = self.config["download_dir"]
-        os.makedirs(path, exist_ok=True)
-        open_folder(path)
+
+        def make_and_open(folder):
+            os.makedirs(folder, exist_ok=True)
+            open_folder(folder)
+
+        open_or_announce(make_and_open, path, self.announce)
 
     # -- the Playback menu -----------------------------------------------------
 

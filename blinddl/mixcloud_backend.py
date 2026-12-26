@@ -115,7 +115,8 @@ def search(query, config=None, order=search_order.ORDER_RELEVANCE,
             if len(batch) < SEARCH_PAGE or not fresh or len(items) >= count:
                 break
     except Exception:  # noqa: BLE001 - a partial answer still beats none
-        pass
+        if not items:
+            raise  # or an unreachable site reads as "no results"
     finally:
         session.close()
     return items[:count]

@@ -809,6 +809,18 @@ def _sorted_results(items, mode, engine=None, order=None):
 
         return [item for _index, item in sorted(indexed, key=soulseek_size_key)]
 
+    if _is_soulseek_engine(engine) and mode == SORT_SITE:
+        # "Availability" here: every row comes from the one source.
+        def availability_key(pair):
+            return (
+                not pair[1].get("has_free_slots"),
+                int(pair[1].get("queue_size") or 0),
+                str(pair[1].get("title") or "").casefold(),
+                pair[0],
+            )
+
+        return [item for _index, item in sorted(indexed, key=availability_key)]
+
     if _is_torrent_engine(engine) and mode in (SORT_SHORTEST, SORT_LONGEST):
         # Nothing here has a duration; the swarm is what ranks two torrents.
         most = mode == SORT_LONGEST
@@ -2474,7 +2486,11 @@ class SearchPanel(wx.Panel):
         if self.closing:
             return
         if self.done and not self._pending():
+            # The last site answered with nothing new, so _add_site was silent.
             self.timer.Stop()
+            self.stop_btn.Disable()
+            self.frame.announce(
+                f"{self._result_count()}. {self._pending_phrase()}")
             return
         if self.done:
             self.frame.announce(

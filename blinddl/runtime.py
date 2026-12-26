@@ -194,6 +194,19 @@ def open_file(path: str) -> None:
     _open(path)
 
 
+def open_or_announce(opener, path: str, announce) -> None:
+    """Open *path* with *opener*, and say so when the system cannot.
+
+    Windows raises when no application is set for the type; an event handler
+    would swallow that and leave the user with silence.
+    """
+    try:
+        opener(path)
+    except OSError as exc:
+        announce(f"Could not open {os.path.basename(path) or path}: "
+                 f"{exc.strerror or exc}")
+
+
 def open_magnet(magnet: str) -> None:
     """Hand a magnet link to the user's default BitTorrent client.
 

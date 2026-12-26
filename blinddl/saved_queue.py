@@ -190,26 +190,26 @@ class SavedQueue:
 
     def add(self, result, engine, folder=""):
         """Put one result on the shelf; return whether it was not there yet."""
-        key = self.key_for(result)
-        entry = {
-            "key": key,
+        return bool(self.add_many([result], engine, folder=folder))
+
+    def add_many(self, results, engine, folder=""):
+        """Add several at once, in one save; return how many were new."""
+        entries = [{
+            "key": self.key_for(result),
             "engine": int(engine),
             "folder": str(folder or ""),
             "result": _result_record(result),
-        }
-        with self._lock:
-            if any(existing["key"] == key for existing in self.entries):
-                return False
-            self.entries.append(entry)
-            self._save_locked()
-        return True
-
-    def add_many(self, results, engine, folder=""):
-        """Add several at once; return how many were new."""
+        } for result in results]
         added = 0
-        for result in results:
-            if self.add(result, engine, folder=folder):
-                added += 1
+        with self._lock:
+            known = {entry["key"] for entry in self.entries}
+            for entry in entries:
+                if entry["key"] not in known:
+                    known.add(entry["key"])
+                    self.entries.append(entry)
+                    added += 1
+            if added:
+                self._save_locked()
         return added
 
     def remove(self, keys):
@@ -310,7 +310,9 @@ class SavedQueue:
             os.makedirs(os.path.dirname(os.path.abspath(self._path)),
                         exist_ok=True)
             with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-                json.dump(document, handle, indent=2, ensure_ascii=False)
+                # Escaped, because a title can hold half a surrogate pair,
+                # which UTF-8 refuses to write.
+                json.dump(document, handle, indent=2)
                 handle.flush()
                 os.fsync(handle.fileno())
             try:

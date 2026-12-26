@@ -20,7 +20,7 @@ from pathlib import Path
 import wx
 
 from ..book_backend import BOOK_SUBFOLDER
-from ..runtime import open_file, open_folder
+from ..runtime import open_file, open_folder, open_or_announce
 from .listctrl import ListCtrl, restore_rows
 from .media_player import MediaPlayerPanel
 
@@ -618,14 +618,14 @@ class LibraryPanel(wx.Panel):
             # blindDL has no reader of its own; the book goes to whichever
             # application the user already reads books in.
             self.frame.announce(f"Opening {title} in your reader.")
-            open_file(path)
+            open_or_announce(open_file, path, self.frame.announce)
             return
         if kind in (KIND_AUDIO, KIND_VIDEO):
             self.frame.play_media(self.player, path, title)
             return
         # Anything else opens in the application the user has set for its type.
         self.frame.announce(f"Opening {entry['name']}.")
-        open_file(path)
+        open_or_announce(open_file, path, self.frame.announce)
 
     def on_context_menu(self, event):
         self._target_context_item(event)
@@ -680,8 +680,8 @@ class LibraryPanel(wx.Panel):
         if len(entries) == 1:
             entry = entries[0]
             path = entry["path"]
-            open_folder(path if entry["type"] == "folder"
-                        else os.path.dirname(path))
+            folder = path if entry["type"] == "folder" else os.path.dirname(path)
+            open_or_announce(open_folder, folder, self.frame.announce)
 
     def _on_copy_paths(self, event):
         entries = self._selected_entries()

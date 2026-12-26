@@ -86,12 +86,12 @@ class Application:
         self.audio_provider = YouTubeAudio(
             cookies_file=settings.cookies_file,
             cookies_from_browser=settings.cookies_from_browser,
-            isrc_tolerance=settings.isrc_duration_tolerance,
             title_tolerance=settings.title_duration_tolerance,
             channel_tolerance=settings.channel_duration_tolerance,
             proxy=settings.proxy,
             user_agent=settings.user_agent,
             concurrent_fragments=settings.concurrent_fragments,
+            audio_format=settings.audio_format,
         )
         self.tagger = Tagger(user_agent=settings.user_agent)
         self.embedder = Embedder()

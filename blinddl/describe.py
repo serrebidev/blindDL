@@ -374,15 +374,17 @@ def ask_claude(prompt, run=None):
             "Making a description needs the Claude command line tool, "
             "which was not found. Finding one that somebody else published "
             "still works.")
+    # On stdin: npm installs claude as a .cmd on Windows, and cmd.exe cuts the
+    # command line at the first line break, losing the rest of the prompt.
     return (run or _run)(
-        [executable, "-p", prompt, "--allowedTools", "Read"])
+        [executable, "-p", "--allowedTools", "Read"], stdin_text=prompt)
 
 
-def _run(command):
+def _run(command, stdin_text=None):
     """Run one command and return what it printed, or raise what it said."""
     try:
         result = subprocess.run(
-            command, stdin=subprocess.DEVNULL, capture_output=True,
+            command, input=stdin_text or "", capture_output=True,
             text=True, encoding="utf-8", errors="replace",
             timeout=RUN_TIMEOUT_S,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

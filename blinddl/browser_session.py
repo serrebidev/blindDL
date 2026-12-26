@@ -29,15 +29,21 @@ import json
 import os
 import socket
 import struct
+import subprocess
 import sys
 import time
-from urllib.parse import urlparse
 
 from . import browser_cookies
+from .app_bound import host_matches
 
 
 class BrowserSessionError(RuntimeError):
     """The browser session could not be captured."""
+
+
+# What talking to a browser that quits, hangs or answers oddly can raise.
+# JSONDecodeError and UnicodeDecodeError are both ValueError.
+_BROWSER_ERRORS = (BrowserSessionError, OSError, ValueError)
 
 
 # -- minimal CDP WebSocket client -------------------------------------------
@@ -76,8 +82,13 @@ class _Cdp:
             "Sec-WebSocket-Version: 13\r\n\r\n"
         )
         self._sock.sendall(handshake.encode("ascii"))
-        if b" 101 " not in self._read_handshake():
-            raise BrowserSessionError("the browser refused the debugging handshake")
+        try:
+            if b" 101 " not in self._read_handshake():
+                raise BrowserSessionError(
+                    "the browser refused the debugging handshake")
+        except BaseException:
+            self.close()
+            raise
 
     def _read_handshake(self):
         data = b""
@@ -226,29 +237,41 @@ def _live_endpoint(user_data_dir):
 
 
 def _enable_remote_debugging(user_data_dir):
-    """Turn on remote debugging in ``Local State``, backing it up first."""
+    """Turn on remote debugging in ``Local State``; return the old setting."""
+    return _set_remote_debugging(user_data_dir, True)
+
+
+def _set_remote_debugging(user_data_dir, enabled):
+    """Write the remote debugging setting (None removes it); return the old one."""
     path = os.path.join(user_data_dir, "Local State")
     with open(path, encoding="utf-8") as handle:
-        text = handle.read()
-    state = json.loads(text)
-    state.setdefault("devtools", {}).setdefault("remote_debugging", {})[
-        "user-enabled"] = True
-    with open(path + ".blinddl-backup", "w", encoding="utf-8") as handle:
-        handle.write(text)
-    tmp = path + ".blinddl-tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(state, handle)
-    os.replace(tmp, path)
+        state = json.load(handle)
+    setting = state.setdefault("devtools", {}).setdefault("remote_debugging", {})
+    previous = setting.pop("user-enabled", None)
+    if enabled is not None:
+        setting["user-enabled"] = enabled
+    if previous != enabled:
+        tmp = path + ".blinddl-tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+        os.replace(tmp, path)
+    return previous
 
 
-def _restore_local_state(user_data_dir):
-    """Put the user's original ``Local State`` back after the import."""
-    backup = os.path.join(user_data_dir, "Local State.blinddl-backup")
-    if os.path.isfile(backup):
-        try:
-            os.replace(backup, os.path.join(user_data_dir, "Local State"))
-        except OSError:
-            pass
+def _restore_remote_debugging(user_data_dir, previous, seconds=15.0):
+    """Put the user's own remote debugging setting back after a capture.
+
+    The browser rewrites ``Local State`` from memory as it exits, so this has
+    to wait for that. Only the one setting is changed: the rest of the file is
+    the browser's, and may be newer than anything read before it started.
+    """
+    deadline = time.monotonic() + seconds
+    while _profile_in_use(user_data_dir) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    try:
+        _set_remote_debugging(user_data_dir, previous)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def _browser_exe(key):
@@ -312,12 +335,14 @@ def _wait_endpoint(user_data_dir, seconds):
 class _Browser:
     """A launched (or already-live) remote-debugging Chromium endpoint."""
 
-    def __init__(self, host, port, path, user_data_dir, launched):
+    def __init__(self, host, port, path, user_data_dir, launched,
+                 previous_setting=None):
         self.host = host
         self.port = port
         self.path = path
         self._user_data_dir = user_data_dir
         self._launched = launched
+        self._previous_setting = previous_setting
 
     @property
     def endpoint(self):
@@ -332,9 +357,9 @@ class _Browser:
                 browser.call("Browser.close", timeout=5.0)
             finally:
                 browser.close()
-        except (BrowserSessionError, OSError):
+        except _BROWSER_ERRORS:
             pass
-        _restore_local_state(self._user_data_dir)
+        _restore_remote_debugging(self._user_data_dir, self._previous_setting)
 
 
 def _open_browser(label, key, user_data_dir):
@@ -349,25 +374,28 @@ def _open_browser(label, key, user_data_dir):
     exe = _browser_exe(key)
     if not exe:
         raise BrowserSessionError(f"could not find the {label} program to launch")
-    _enable_remote_debugging(user_data_dir)
+    previous = _enable_remote_debugging(user_data_dir)
     try:
         os.remove(os.path.join(user_data_dir, "DevToolsActivePort"))
     except OSError:
         pass
-    import subprocess
-
-    subprocess.Popen(  # noqa: S603 - our own argument list, a known browser exe
-        [exe, "--remote-debugging-port=0", "about:blank"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL)
+    try:
+        subprocess.Popen(  # noqa: S603 - our own argument list, a known browser exe
+            [exe, "--remote-debugging-port=0", "about:blank"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+    except OSError:
+        _restore_remote_debugging(user_data_dir, previous)
+        raise
     endpoint = _wait_endpoint(user_data_dir, 40)
     if not endpoint:
-        _restore_local_state(user_data_dir)
+        # The browser may still be open, so do not wait long for it to exit.
+        _restore_remote_debugging(user_data_dir, previous, seconds=2.0)
         raise BrowserSessionError(
             f"{label} did not offer a debugging endpoint. In its inspect page "
             "tick \"Allow remote debugging for this browser instance\", then retry.")
     return _Browser("127.0.0.1", endpoint[0], endpoint[1], user_data_dir,
-                    launched=True)
+                    launched=True, previous_setting=previous)
 
 
 # -- reading one site's session ---------------------------------------------
@@ -412,7 +440,7 @@ def _read_site_session(browser, url, local_storage_keys):
         if target_id is not None:
             try:
                 control.call("Target.closeTarget", {"targetId": target_id})
-            except BrowserSessionError:
+            except _BROWSER_ERRORS:
                 pass
         control.close()
 
@@ -423,7 +451,10 @@ def _wait_for_load(page, seconds=25.0):
     while time.monotonic() < deadline:
         state = page.call(
             "Runtime.evaluate",
-            {"expression": "document.readyState", "returnByValue": True},
+            # A new tab starts on a blank page that is already "complete".
+            {"expression": "location.href === 'about:blank' ? 'loading' : "
+                           "document.readyState",
+             "returnByValue": True},
         ).get("result", {}).get("value")
         if state in ("interactive", "complete"):
             return
@@ -463,9 +494,21 @@ def _write_netscape(cookies, dest_path):
         ]))
     if len(lines) == 2:
         return False
-    with open(dest_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write("\n".join(lines) + "\n")
+    _write_private(dest_path, "\n".join(lines) + "\n")
     return True
+
+
+def _write_private(path, text):
+    """Write *text* to a file only this user can read, replacing any old one."""
+    tmp = path + ".tmp"
+    try:
+        os.remove(tmp)  # an old one keeps whatever permissions it had
+    except OSError:
+        pass
+    descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
 
 
 # -- the per-browser loop shared by every capture ---------------------------
@@ -510,16 +553,14 @@ def _capture(what, read, preferred):
     for label, key, user_data_dir in candidates:
         try:
             browser = _open_browser(label, key, user_data_dir)
-        except BrowserSessionError as exc:
+        except _BROWSER_ERRORS as exc:
             errors.append(f"{label}: {exc}")
             continue
         note = None
         result = None
         try:
             result = read(browser, label)
-        except _Skip as exc:
-            note = str(exc)
-        except BrowserSessionError as exc:
+        except (_Skip, *_BROWSER_ERRORS) as exc:
             note = str(exc)
         finally:
             browser.close()
@@ -572,9 +613,8 @@ def extract_cookie_value(name, domains, preferred=None):
     """
     def read(browser, label):
         for cookie in _all_cookies(browser):
-            host = cookie.get("domain") or ""
-            if cookie.get("name") == name and any(
-                    host.endswith(domain) for domain in domains):
+            if cookie.get("name") == name and host_matches(
+                    cookie.get("domain"), domains):
                 return cookie.get("value"), label
         raise _Skip(f"no {name} cookie for {', '.join(domains)}")
 
@@ -643,11 +683,4 @@ def _build_auth(provider, cookies, user_agent, storage):
 def write_auth_file(auth, path):
     """Write an auth dict (minus the private ``_label``) to ``path`` as JSON."""
     payload = {key: value for key, value in auth.items() if not key.startswith("_")}
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2)
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+    _write_private(path, json.dumps(payload, indent=2))

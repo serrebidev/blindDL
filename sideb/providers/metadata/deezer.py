@@ -286,7 +286,8 @@ class DeezerMetadata:
         artist_data = data.get("artist", {})
         artist = Artist(id=str(artist_data.get("id", "")), name=artist_data.get("name", ""))
 
-        album_data = album_hint if album_hint is not None else data.get("album", {})
+        # An album that could not be looked up still has its title and cover here.
+        album_data = album_hint or data.get("album", {})
         album_artist_data = album_data.get("artist", artist_data)
         album_artist = Artist(
             id=str(album_artist_data.get("id", "")),

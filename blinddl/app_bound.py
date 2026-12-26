@@ -55,6 +55,12 @@ class AppBoundError(RuntimeError):
     """The app-bound key or a cookie could not be decrypted."""
 
 
+def host_matches(host, domains):
+    """True when a cookie *host* is one of *domains* or a subdomain of it."""
+    host = "." + (host or "").lstrip(".")
+    return any(host.endswith("." + domain.lstrip(".")) for domain in domains)
+
+
 def _dpapi_unprotect(data):
     import win32crypt
 
@@ -382,7 +388,7 @@ def export_app_bound_cookies(user_data_dir, profile_dir, dest_path, require=None
         if (
             require_name is not None
             and name == require_name
-            and any(host.endswith(domain) for domain in require_domains)
+            and host_matches(host, require_domains)
         ):
             matched = True
         lines.append(_netscape_line(host, name, value, path, expires, secure, httponly))

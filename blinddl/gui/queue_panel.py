@@ -432,6 +432,8 @@ class QueuePanel(wx.Panel):
         event.Skip()
 
     def on_menu(self, event):
+        if not self._selected_rows() and self.list.GetFocusedItem() >= 0:
+            self.list.Select(self.list.GetFocusedItem())
         menu = wx.Menu()
         has_rows = bool(self.entries)
         has_selection = bool(self._selected_rows())

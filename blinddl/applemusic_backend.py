@@ -618,7 +618,7 @@ def extract_flat(url, config=None):
             return items, title
         items = _library_collection_items(info, config, storefront)
         if items:
-            return items, items[0].get("album") or f"Apple Music {media_type}"
+            return items, items[0].get("collection_title") or f"Apple Music {media_type}"
         raise RuntimeError(
             "Could not resolve that Apple Music library link. Check your "
             "Apple Music cookies and try the catalog link instead.")
@@ -633,7 +633,9 @@ def extract_flat(url, config=None):
         # API with an anonymous developer token.
         items = _catalog_collection_items(info, config)
     if items:
-        return items, items[0].get("album") or f"Apple Music {media_type}"
+        # A playlist's songs each name their own album, not the playlist.
+        return items, (items[0].get("collection_title") or items[0].get("album")
+                       or f"Apple Music {media_type}")
     item = _placeholder_item(url, media_type)
     return [item], item["title"]
 
@@ -684,6 +686,7 @@ def _collection_to_items(collection, storefront="us"):
         if not track_id:
             continue
         item = _amp_track_item(track, track_id, storefront, name)
+        item["collection_title"] = name
         items.append(item)
     return items
 
@@ -773,7 +776,9 @@ def _library_collection_items(info, config, storefront="us"):
         catalog_id = _library_catalog_id(track)
         if not catalog_id:
             continue
-        items.append(_amp_track_item(track, catalog_id, storefront, name))
+        item = _amp_track_item(track, catalog_id, storefront, name)
+        item["collection_title"] = name
+        items.append(item)
     return items
 
 
@@ -1004,8 +1009,9 @@ def _ffmpeg_supports_decryption_keys():
         )
         text = (completed.stdout or "") + (completed.stderr or "")
         _FFMPEG_DECRYPTION_KEYS_SUPPORT = "-decryption_keys" in text
-    except Exception:  # noqa: BLE001 - an unknown ffmpeg is treated as old
-        _FFMPEG_DECRYPTION_KEYS_SUPPORT = False
+    except (OSError, subprocess.SubprocessError):
+        # Treated as old this once: a busy machine can time out the question.
+        return False
     return _FFMPEG_DECRYPTION_KEYS_SUPPORT
 
 
