@@ -125,16 +125,6 @@ jobs:
             echo "::error::No Forgejo draft for $TAG after 30 minutes."
             exit 1
           }
-          for file in release/*; do
-            name="$(basename "$file")"
-            if echo "$release" | jq --arg name "$name" -e \
-              '[.assets[].name] | index($name) != null' >/dev/null; then
-              echo "$name is already attached to $TAG."
-              continue
-            fi
-            echo "Uploading $name..."
-            curl -sS -H "Authorization: token $FORGEJO_TOKEN" \
-              -F "attachment=@$file" \
-              "$api/releases/$id/assets?name=$name" >/dev/null
-          done
+          # Fails on a refused upload, and replaces what an earlier run left.
+          python3 scripts/publish_release.py "$TAG" --upload --assets "release/*"
           echo "macOS packages are on the Forgejo draft. The release host publishes with scripts/publish_release.py once Linux lands."

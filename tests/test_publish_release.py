@@ -341,3 +341,17 @@ def test_sweep_fails_loudly_on_stale_incomplete_draft():
         ("GET", "/releases/tags/v1.2.3"): [(200, draft)],
     })
     assert publish_release.sweep(client, skip_macos=True) == 1
+
+
+def test_a_checksum_listing_is_replaced_even_at_the_same_size(tmp_path):
+    # Every listing for the same files is the same size, whatever it says.
+    listing = tmp_path / "SHA256SUMS-windows-x64.txt"
+    listing.write_bytes(b"12345")
+    old = _asset(listing.name, size=5)
+    client, http = _client({
+        ("DELETE", f"/releases/42/assets/{old['id']}"): [(204, b"")],
+        ("POST", "/releases/42/assets"): [(200, old)],
+        ("GET", "/releases/tags/v1.2.3"): [(200, _release(assets=[old]))],
+    })
+    publish_release.upload_assets(client, _release(assets=[old]), [listing])
+    assert [call[0] for call in http.calls][:2] == ["DELETE", "POST"]

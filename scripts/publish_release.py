@@ -456,7 +456,8 @@ def upload_assets(
 
     A file that is already on the release with the same size is left
     alone, so a re-run after a half-finished upload only sends what is
-    missing. One that differs is replaced; Forgejo keeps both otherwise,
+    missing. A checksum listing is always sent: it is the same size whatever
+    it says. One that differs is replaced; Forgejo keeps both otherwise,
     and the updater cannot tell which download is the real one.
     """
     release_id = info["id"]
@@ -467,7 +468,8 @@ def upload_assets(
     for asset in assets:
         existing = present.get(asset.name)
         if existing is not None:
-            if (existing.get("size") or 0) == asset.stat().st_size:
+            if (asset.suffix != ".txt"
+                    and (existing.get("size") or 0) == asset.stat().st_size):
                 print(f"  {asset.name} is already attached; leaving it.")
                 continue
             print(f"  {asset.name} differs; replacing it.")
