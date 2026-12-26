@@ -1335,9 +1335,14 @@ class DownloadQueue:
                 item.percent = min(100.0, done * 100.0 / total)
             self._notify(item, throttle=True)
 
+        def status(text):
+            item.speed = text
+            self._notify(item)
+
         return applemusic_backend.download(
             item.payload, self._out_dir(item), self.config,
-            progress_cb=progress, cancel_event=item.cancel_event)
+            progress_cb=progress, cancel_event=item.cancel_event,
+            status_cb=status)
 
     def _run_adult(self, item):
         started = time.monotonic()

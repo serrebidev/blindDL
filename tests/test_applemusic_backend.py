@@ -1277,6 +1277,58 @@ class AppleMusicFreeDownloadTests(unittest.TestCase):
         self.assertEqual(url, "https://example.test/a.mpd")
         self.assertEqual(manifest.call_count, 2)
 
+    def test_tidal_manifest_stops_on_a_server_error(self):
+        with mock.patch.object(
+                applemusic_backend.tidal_backend, "manifest_url",
+                side_effect=RuntimeError("500 Server Error")
+        ) as manifest, mock.patch.object(applemusic_backend.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "500"):
+                applemusic_backend._tidal_manifest(5)
+        self.assertEqual(manifest.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_free_song_reports_stage_and_progress(self):
+        attrs = self._attrs()
+
+        def fake_tidal(isrc, tmp_dir, cancel_event, progress_cb=None):
+            raise RuntimeError("not on TIDAL")
+
+        def fake_flacmusic(attrs_arg, tmp_dir, cancel_event, progress_cb=None):
+            if progress_cb is not None:
+                progress_cb(50, 100)
+            path = os.path.join(tmp_dir, "flacmusic.flac")
+            with open(path, "wb") as handle:
+                handle.write(b"fLaC")
+            return path
+
+        def fake_convert(source, out_path, audio_format):
+            with open(out_path, "wb") as handle:
+                handle.write(b"m4a")
+
+        stages = []
+        progress = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(applemusic_backend, "_tidal_free_source",
+                                   side_effect=fake_tidal), \
+                 mock.patch.object(applemusic_backend, "_flacmusic_free_source",
+                                   side_effect=fake_flacmusic), \
+                 mock.patch.object(applemusic_backend, "_convert_free_audio",
+                                   side_effect=fake_convert), \
+                 mock.patch.object(applemusic_backend, "_write_free_tags"):
+                result = applemusic_backend._download_free_song(
+                    {"attributes": attrs}, tmp, "m4a",
+                    progress_cb=lambda done, total: progress.append((done, total)),
+                    status_cb=stages.append)
+        self.assertTrue(result.endswith("03 Three.m4a"))
+        self.assertEqual(stages, [
+            "Checking TIDAL...", "Checking FlacMusic...",
+            "Converting audio...", "Writing tags...",
+        ])
+        self.assertEqual(progress[0], (0.05, 1.0))
+        self.assertEqual(progress[-1], (0.95, 1.0))
+        self.assertTrue(any(abs(done - 0.43) < 1e-9 and total == 1.0
+                            for done, total in progress))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1212,6 +1212,16 @@ def _write_lrc(out_path, item):
         pass
 
 
+def _tidal_manifest_should_retry(exc):
+    """Whether a TIDAL manifest error is a transient gateway reply."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is not None:
+        return status in (403, 429)
+    text = str(exc)
+    return any(code in text for code in ("403", "429"))
+
+
 def _tidal_manifest(track_id, attempts=4):
     """A full TIDAL manifest, retrying the public gateway's 403/429 replies."""
     last_error = None
@@ -1220,8 +1230,9 @@ def _tidal_manifest(track_id, attempts=4):
             return tidal_backend.manifest_url(track_id)
         except Exception as exc:  # noqa: BLE001 - retried before giving up
             last_error = exc
-            if attempt + 1 < attempts:
-                time.sleep(min(8.0, 1.5 * (2 ** attempt)))
+            if attempt + 1 >= attempts or not _tidal_manifest_should_retry(exc):
+                break
+            time.sleep(min(8.0, 1.5 * (2 ** attempt)))
     raise last_error
 
 
@@ -1270,7 +1281,7 @@ def _youtube_queries(attrs):
     return queries
 
 
-def _tidal_free_source(isrc, temp_dir, cancel_event):
+def _tidal_free_source(isrc, temp_dir, cancel_event, progress_cb=None):
     """Download the free TIDAL FLAC matching *isrc* into *temp_dir*."""
     track = tidal_backend.track_for_isrc(isrc)
     if track is None:
@@ -1278,15 +1289,16 @@ def _tidal_free_source(isrc, temp_dir, cancel_event):
     manifest = _tidal_manifest(track["id"])
     dest = os.path.join(temp_dir, "tidal.flac")
     tidal_backend._ffmpeg_copy(
-        manifest, dest, track.get("duration") or 0, None, cancel_event)
+        manifest, dest, track.get("duration") or 0, progress_cb, cancel_event)
     if not os.path.isfile(dest) or os.path.getsize(dest) <= 0:
         raise RuntimeError("TIDAL produced an empty FLAC file.")
     return dest
 
 
-def _flacmusic_free_source(attrs, temp_dir, cancel_event):
+def _flacmusic_free_source(attrs, temp_dir, cancel_event, progress_cb=None):
     """Download the free FlacMusic lossless match into *temp_dir*."""
-    return flacmusic_backend.download_for_attrs(attrs, temp_dir, cancel_event)
+    return flacmusic_backend.download_for_attrs(
+        attrs, temp_dir, cancel_event, progress_cb)
 
 
 def _youtube_free_source(attrs, temp_dir, cancel_event, config=None):
@@ -1464,9 +1476,26 @@ def _write_free_tags(out_path, attrs):
 
 
 def _download_free_song(metadata, target_dir, audio_format="m4a",
-                        cancel_event=None, config=None):
+                        cancel_event=None, config=None, progress_cb=None,
+                        status_cb=None):
     """Save one Apple Music track free from TIDAL, FlacMusic or YouTube."""
     attrs = metadata.get("attributes") or {}
+
+    def report_status(text):
+        if status_cb is not None:
+            status_cb(text)
+
+    def report_progress(fraction):
+        if progress_cb is not None:
+            progress_cb(fraction, 1.0)
+
+    def report_span(start, end):
+        def report(done, total):
+            if not total:
+                return
+            fraction = max(0.0, min(1.0, float(done) / float(total)))
+            report_progress(start + (end - start) * fraction)
+        return report
     title = attrs.get("name") or "Unknown title"
     track_no = attrs.get("trackNumber")
     if track_no:
@@ -1483,11 +1512,19 @@ def _download_free_song(metadata, target_dir, audio_format="m4a",
     try:
         errors = []
         source = None
+        report_status("Checking TIDAL...")
+        report_progress(0.05)
         try:
             isrc = str(attrs.get("isrc") or "").strip()
             if not isrc:
                 raise RuntimeError("Apple Music gave no ISRC for this track.")
-            source = _tidal_free_source(isrc, tmp_dir, cancel_event)
+            if progress_cb is None:
+                source = _tidal_free_source(isrc, tmp_dir, cancel_event)
+            else:
+                source = _tidal_free_source(
+                    isrc, tmp_dir, cancel_event,
+                    progress_cb=report_span(0.12, 0.68))
+            report_progress(0.7)
         except ytdlp_backend.DownloadCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - YouTube is the fallback
@@ -1495,8 +1532,16 @@ def _download_free_song(metadata, target_dir, audio_format="m4a",
                 raise
             errors.append(f"TIDAL: {exc}")
         if source is None:
+            report_status("Checking FlacMusic...")
+            report_progress(0.15)
             try:
-                source = _flacmusic_free_source(attrs, tmp_dir, cancel_event)
+                if progress_cb is None:
+                    source = _flacmusic_free_source(attrs, tmp_dir, cancel_event)
+                else:
+                    source = _flacmusic_free_source(
+                        attrs, tmp_dir, cancel_event,
+                        progress_cb=report_span(0.18, 0.68))
+                report_progress(0.7)
             except ytdlp_backend.DownloadCancelled:
                 raise
             except Exception as exc:  # noqa: BLE001 - YouTube is the last fallback
@@ -1504,9 +1549,12 @@ def _download_free_song(metadata, target_dir, audio_format="m4a",
                     raise
                 errors.append(f"FlacMusic: {exc}")
         if source is None:
+            report_status("Checking YouTube Music...")
+            report_progress(0.3)
             try:
                 source = _youtube_free_source(
                     attrs, tmp_dir, cancel_event, config)
+                report_progress(0.7)
             except ytdlp_backend.DownloadCancelled:
                 raise
             except Exception as exc:  # noqa: BLE001 - reported below
@@ -1517,10 +1565,14 @@ def _download_free_song(metadata, target_dir, audio_format="m4a",
             raise RuntimeError(
                 "No free recording was found (" + "; ".join(errors) + ").")
         _check_cancelled(cancel_event)
+        report_status("Converting audio...")
+        report_progress(0.8)
         _convert_free_audio(source, out_path, audio_format)
         if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
             raise RuntimeError(
                 "The free Apple Music download produced an empty file.")
+        report_status("Writing tags...")
+        report_progress(0.95)
         _write_free_tags(out_path, attrs)
         return out_path
     except BaseException:
@@ -1626,7 +1678,8 @@ def _download_song(api, itunes_api, metadata, playlist_metadata, target_dir,
         "Could not download the Apple Music track: " + "; ".join(errors[-2:]))
 
 
-def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
+def download(url, out_dir, config=None, progress_cb=None, cancel_event=None,
+             status_cb=None):
     """Download an Apple Music song, album, or playlist in-process.
 
     A configured Apple Music cookies file with a media-user-token (an active
@@ -1685,8 +1738,14 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
             media_id = catalog_id
         metadata = _catalog_song(api, media_id, storefronts=storefronts)
         if free_mode:
+            free_callbacks = {}
+            if progress_cb is not None:
+                free_callbacks["progress_cb"] = progress_cb
+            if status_cb is not None:
+                free_callbacks["status_cb"] = status_cb
             result = _download_free_song(
-                metadata, out_dir, audio_format, cancel_event, config)
+                metadata, out_dir, audio_format, cancel_event, config,
+                **free_callbacks)
         else:
             result = _download_song(
                 api, itunes_api, metadata, None, out_dir, cancel_event,
@@ -1722,7 +1781,7 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
     downloaded = 0
     errors = []
     total_tracks = len(tracks)
-    for track in tracks:
+    for index, track in enumerate(tracks):
         _check_cancelled(cancel_event)
         catalog_id = (_library_catalog_id(track) if info.get("library")
                       else _track_id(track))
@@ -1734,8 +1793,19 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
         try:
             metadata = _catalog_song(api, catalog_id)
             if free_mode:
+                free_callbacks = {}
+                if progress_cb is not None:
+                    free_callbacks["progress_cb"] = (
+                        lambda fraction, track_index=index:
+                        progress_cb(track_index + fraction, total_tracks))
+                if status_cb is not None:
+                    free_callbacks["status_cb"] = (
+                        lambda text, track_index=index:
+                        status_cb(f"Track {track_index + 1} of "
+                                  f"{total_tracks}: {text}"))
                 _download_free_song(
-                    metadata, target_dir, audio_format, cancel_event, config)
+                    metadata, target_dir, audio_format, cancel_event, config,
+                    **free_callbacks)
             else:
                 playlist_metadata = _collection_with_track_metadata(
                     collection, track, metadata)
@@ -1761,6 +1831,6 @@ def download(url, out_dir, config=None, progress_cb=None, cancel_event=None):
 
 
 def download_track(url, out_dir, config=None, progress_cb=None,
-                   cancel_event=None):
+                   cancel_event=None, status_cb=None):
     """Alias for download."""
-    return download(url, out_dir, config, progress_cb, cancel_event)
+    return download(url, out_dir, config, progress_cb, cancel_event, status_cb)

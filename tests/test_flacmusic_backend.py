@@ -92,7 +92,9 @@ class FlacMusicDownloadTests(unittest.TestCase):
         get_url.raise_for_status = mock.Mock()
         audio = mock.Mock()
         audio.raise_for_status = mock.Mock()
+        audio.headers = {"Content-Length": "8"}
         audio.iter_content.return_value = [b"fLaC", b"data"]
+        progress = []
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(flacmusic_backend.requests, "post",
                                    side_effect=[search, get_url]) as post, \
@@ -101,7 +103,8 @@ class FlacMusicDownloadTests(unittest.TestCase):
                 path = flacmusic_backend.download_for_attrs({
                     "name": "Song", "artistName": "Artist",
                     "durationInMillis": "180000",
-                }, tmp)
+                }, tmp, progress_cb=lambda done, total: progress.append(
+                    (done, total)))
             self.assertTrue(path.endswith("flacmusic.flac"))
             with open(path, "rb") as handle:
                 self.assertEqual(handle.read(), b"fLaCdata")
@@ -110,6 +113,7 @@ class FlacMusicDownloadTests(unittest.TestCase):
                 post.call_args_list[1].kwargs["data"]["songid"], "55")
             self.assertEqual(
                 post.call_args_list[1].kwargs["data"]["format"], "flac")
+            self.assertEqual(progress, [(4, 8), (8, 8)])
 
     def test_expired_sign_searches_again_once(self):
         attrs = {"name": "Song", "artistName": "Artist",

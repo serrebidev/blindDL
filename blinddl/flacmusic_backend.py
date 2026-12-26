@@ -13,6 +13,7 @@ YouTube fallback.
 
 import os
 import re
+import time
 import unicodedata
 
 import requests
@@ -22,6 +23,8 @@ from . import ytdlp_backend
 BASE_URL = "https://flac.music.hi.cn"
 PLATFORM = "kuwo"
 HTTP_TIMEOUT_S = 20
+SEARCH_BUDGET_S = 30.0
+DOWNLOAD_BUDGET_S = 180.0
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                    "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -140,7 +143,7 @@ def _best_format(item):
     return mp3[0] if mp3 else None
 
 
-def search_tracks(query, limit=10):
+def search_tracks(query, limit=10, timeout=HTTP_TIMEOUT_S):
     """Search Kuwo tracks through FlacMusic."""
     response = requests.post(
         f"{BASE_URL}/ajax.php?act=search",
@@ -151,7 +154,7 @@ def search_tracks(query, limit=10):
             "size": str(max(1, min(int(limit), 50))),
         },
         headers=HEADERS,
-        timeout=HTTP_TIMEOUT_S,
+        timeout=timeout,
     )
     response.raise_for_status()
     try:
@@ -225,9 +228,14 @@ def rank_candidates(items, attrs):
 def find_match(attrs):
     """The best (FlacMusic item, format) for an Apple Music track."""
     errors = []
+    deadline = time.monotonic() + SEARCH_BUDGET_S
     for query in _search_queries(attrs):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.5:
+            break
         try:
-            items = search_tracks(query)
+            items = search_tracks(
+                query, timeout=min(HTTP_TIMEOUT_S, remaining))
         except Exception as exc:  # noqa: BLE001 - try the next phrase
             errors.append(str(exc))
             continue
@@ -267,23 +275,32 @@ def _audio_url(item, fmt):
     return url
 
 
-def _download_audio(url, dest, cancel_event):
+def _download_audio(url, dest, cancel_event, progress_cb=None):
     response = requests.get(url, headers=HEADERS, timeout=HTTP_TIMEOUT_S,
                             stream=True)
     response.raise_for_status()
+    try:
+        total_bytes = int(response.headers.get("Content-Length") or 0)
+    except (AttributeError, TypeError, ValueError):
+        total_bytes = 0
     total = 0
     first = b""
+    started = time.monotonic()
     try:
         with open(dest, "wb") as handle:
             for chunk in response.iter_content(64 * 1024):
                 if cancel_event is not None and cancel_event.is_set():
                     raise ytdlp_backend.DownloadCancelled()
+                if time.monotonic() - started > DOWNLOAD_BUDGET_S:
+                    raise FlacMusicError("FlacMusic took too long to download.")
                 if not chunk:
                     continue
                 if not first:
                     first = chunk[:16]
                 handle.write(chunk)
                 total += len(chunk)
+                if progress_cb is not None and total_bytes > 0:
+                    progress_cb(min(total, total_bytes), total_bytes)
         if total <= 0:
             raise FlacMusicError("FlacMusic returned an empty file.")
         if first.startswith((b"<", b"{")):
@@ -296,7 +313,7 @@ def _download_audio(url, dest, cancel_event):
         raise
 
 
-def download_for_attrs(attrs, temp_dir, cancel_event=None):
+def download_for_attrs(attrs, temp_dir, cancel_event=None, progress_cb=None):
     """Save the best free FlacMusic recording of *attrs* into *temp_dir*."""
     item, fmt = find_match(attrs)
     errors = []
@@ -307,7 +324,10 @@ def download_for_attrs(attrs, temp_dir, cancel_event=None):
             url = _audio_url(item, fmt)
             ext = "flac" if fmt["format"] == "flac" else "mp3"
             dest = os.path.join(temp_dir, f"flacmusic.{ext}")
-            _download_audio(url, dest, cancel_event)
+            if progress_cb is None:
+                _download_audio(url, dest, cancel_event)
+            else:
+                _download_audio(url, dest, cancel_event, progress_cb)
             return dest
         except ytdlp_backend.DownloadCancelled:
             raise
