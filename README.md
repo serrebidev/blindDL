@@ -175,7 +175,7 @@ Paste a public share into the **URL** tab and press Enter. BlindDL recognizes th
 
 - MEGA files and folders, including links to a file or subfolder inside a share. Include the full link with its # key. BlindDL decrypts locally and verifies each file.
 - MediaFire files and folders, Pixeldrain files and lists, SwissTransfer transfers, and Filebin bins. For multiple files, choose individual entries or **Select all**. MEGA and MediaFire keep nested folders.
-- Public file links from Dropbox, Google Drive, OneDrive, pCloud, Yandex Disk, Sendspace, Upload.ee, Krakenfiles, Buzzheavier, Workupload, TmpSend, Send.cm and 1fichier. WeTransfer downloads the whole transfer.
+- Public file links from HotLink.cc, Dropbox, Google Drive, OneDrive, pCloud, Yandex Disk, Sendspace, Upload.ee, Krakenfiles, Buzzheavier, Workupload, TmpSend, Send.cm and 1fichier. WeTransfer downloads the whole transfer.
 - Direct files from Catbox, Litterbox, file.io, transfer.sh, GitHub release assets, Hugging Face resolve links and SourceForge project files. Direct archive links ending in .zip, .7z, .rar, .tar, .gz, .xz, .bz2 or .iso also work automatically.
 
 Host limits still apply. Password prompts, sign-in and CAPTCHA challenges are unsupported. Resuming a paused file starts that file again. The local queue stores share URLs and MEGA file keys so it can retry downloads. Keep queue data private. If you use Soulseek, check your library sharing settings before downloading private files.

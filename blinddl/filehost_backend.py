@@ -21,6 +21,7 @@ _LINKS = {
     "1fichier.com": "a.ok.btn-orange",
 }
 _HOSTS = {
+    "hotlink.cc",
     "mega.nz",
     "mega.co.nz",
     "mega.io",
@@ -180,7 +181,42 @@ def inspect_url(url, *, direct=False):
     return [{"title": title, "url": url}], title
 
 
-def _resolve(session, item):
+def _hotlink(session, url, cancel_event):
+    page = _get(session, url)
+    for step in range(3):
+        soup = BeautifulSoup(page.content, "html.parser")
+        for link in soup.select("a[href]"):
+            target = urljoin(url, link["href"])
+            if re.fullmatch(r"fs[0-9]+\.hotlink\.cc", _host(target)):
+                return target
+        if soup.select_one(".g-recaptcha, .h-captcha, .cf-turnstile, input[name=code]"):
+            raise ValueError("HotLink requires a CAPTCHA.")
+        form = soup.select_one('form[name="F1"], form#F1')
+        if not form or step == 2:
+            break
+        fields = {
+            field["name"]: field.get("value", "")
+            for field in form.select("input[name]")
+            if field.get("type") in ("hidden", "submit")
+            and field["name"] != "method_premium"
+        }
+        if fields.get("op") not in ("download1", "download2"):
+            break
+        timer = soup.select_one(".seconds b, #countdown_str span")
+        if timer:
+            seconds = int(timer.get_text(strip=True))
+            if not 0 <= seconds <= 300:
+                raise ValueError("HotLink transfer limit reached. Try again later.")
+            if cancel_event.wait(seconds + 1):
+                raise InterruptedError("Download cancelled.")
+        page = session.post(url, data=fields, headers={"Referer": url}, timeout=30)
+        page.raise_for_status()
+    raise ValueError(
+        "HotLink offered no free download. Check availability, quota or premium requirements."
+    )
+
+
+def _resolve(session, item, cancel_event=None):
     if "handle" in item:
         return mega_backend.file_url(item)
     url = item["url"]
@@ -189,6 +225,8 @@ def _resolve(session, item):
     query = parse_qs(parts.query)
     path = parts.path.rstrip("/")
     ident = path.split("/")[-1]
+    if host == "hotlink.cc":
+        return _hotlink(session, url, cancel_event)
     if host in ("dropbox.com", "onedrive.live.com", "1drv.ms"):
         query.pop("raw", None)
         query["dl" if host == "dropbox.com" else "download"] = ["1"]
@@ -342,7 +380,7 @@ def _open_file(session, url):
 def download(item, directory, progress_cb, cancel_event):
     with requests.Session() as session:
         session.headers["Accept-Encoding"] = "identity"
-        url = _resolve(session, item)
+        url = _resolve(session, item, cancel_event)
         with _open_file(session, url) as response:
             if "text/html" in response.headers.get("Content-Type", "").lower():
                 raise ValueError(

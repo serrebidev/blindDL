@@ -44,6 +44,28 @@ class FileHostTests(unittest.TestCase):
         self.assertIsNone(hosts.inspect_url("https://mega.nz.example/file/id"))
         self.assertIsNone(hosts.inspect_url("https://example.org/track.mp3"))
 
+    def test_hotlink_public_form(self):
+        session = Mock()
+        session.get.return_value.content = (
+            b'<form name="F1"><input type="hidden" name="op" value="download1">'
+            b'<input type="submit" name="method_premium" value="Premium"></form>'
+            b'<span class="seconds"><b>3</b></span>'
+        )
+        session.post.return_value.content = (
+            b'<a href="https://fs12.hotlink.cc/file.zip">Download</a>'
+        )
+        items, _ = hosts.inspect_url("https://hotlink.cc/example")
+        event = Mock()
+        event.wait.return_value = False
+        self.assertEqual(
+            hosts._resolve(session, items[0], event), "https://fs12.hotlink.cc/file.zip"
+        )
+        event.wait.assert_called_once_with(4)
+        self.assertEqual(session.post.call_args.kwargs["data"], {"op": "download1"})
+        session.get.return_value.content = b'<div class="g-recaptcha"></div>'
+        with self.assertRaisesRegex(ValueError, "CAPTCHA"):
+            hosts._resolve(session, items[0], event)
+
     def test_mediafire_folder(self):
         session = Mock(headers={})
         session.get.return_value.json.side_effect = [
