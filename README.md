@@ -174,7 +174,7 @@ Ctrl+Shift+S chooses which sites each source searches, and newly supported sites
 Paste a public share into the **URL** tab and press Enter. BlindDL recognizes these links automatically and saves the original files without converting them. For a direct HTTP or HTTPS file link from another site, select **Original file** before downloading. This mode requires a file response and cannot turn an arbitrary web page into a download.
 
 - MEGA files and folders, including links to a file or subfolder inside a share. Include the full link with its # key. BlindDL decrypts locally and verifies each file.
-- MediaFire files and folders, Pixeldrain files and lists, SwissTransfer transfers, and Filebin bins. For multiple files, choose individual entries or **Select all**. MEGA and MediaFire keep nested folders.
+- OpenDrive public files and folders (including od.lk links), MediaFire files and folders, Pixeldrain files and lists, SwissTransfer transfers, and Filebin bins. For multiple files, choose individual entries or **Select all**. MEGA, MediaFire and OpenDrive keep nested folders.
 - Public file links from HotLink.cc, Dropbox, Google Drive, OneDrive, pCloud, Yandex Disk, Sendspace, Upload.ee, Krakenfiles, Buzzheavier, Workupload, TmpSend, Send.cm and 1fichier. WeTransfer downloads the whole transfer.
 - Direct files from Catbox, Litterbox, file.io, transfer.sh, GitHub release assets, Hugging Face resolve links and SourceForge project files. Direct archive links ending in .zip, .7z, .rar, .tar, .gz, .xz, .bz2 or .iso also work automatically.
 

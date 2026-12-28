@@ -327,11 +327,134 @@ def _mediafire_folder(key, title):
     return items, title
 
 
+def _opendrive_folder(session, root):
+    pending = [(root, [])]
+    seen = set()
+    items = []
+    while pending:
+        ident, folders = pending.pop()
+        if ident in seen:
+            continue
+        seen.add(ident)
+        page = _get(session, f"https://od.lk/fl/{ident}")
+        token = BeautifulSoup(page.content, "html.parser").select_one(
+            "[data-csrftoken]"
+        )
+        if not token:
+            raise ValueError("OpenDrive folder unavailable or private.")
+        offset = 0
+        previous = set()
+        while True:
+            response = session.post(
+                "https://od.lk/ajax",
+                timeout=30,
+                headers={
+                    "Origin": "https://od.lk",
+                    "Referer": page.url,
+                    "X-Ajax-CSRF-Token": token["data-csrftoken"],
+                },
+                data={
+                    "action": "files.load-folder-content",
+                    "folder_id": ident,
+                    "with_breadcrumbs": 1,
+                    "last_request_time": 0,
+                    "public": 1,
+                    "offset": offset,
+                    "order_by": "name",
+                    "order_type": "asc",
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+            if data.get("error") or "Name" not in data:
+                raise ValueError("OpenDrive could not list this public folder.")
+            if ident == root:
+                title = data["Name"]
+            files = data.get("Files") or []
+            children = data.get("Folders") or []
+            for child in children:
+                child_id = (
+                    child.get("FolderID")
+                    or urlsplit(child["Link"]).path.rstrip("/").split("/")[-1]
+                )
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", child_id):
+                    raise ValueError("Invalid OpenDrive subfolder link.")
+                pending.append((child_id, [*folders, child["Name"]]))
+            count_before = len(previous)
+            for entry in files:
+                link = entry.get("DownloadLink")
+                if (
+                    not link
+                    or not _is_opendrive(_host(link))
+                    or urlsplit(link).scheme not in ("http", "https")
+                ):
+                    raise ValueError("OpenDrive did not provide a public file link.")
+                if link not in previous:
+                    previous.add(link)
+                    items.append(
+                        {
+                            "title": entry["Name"],
+                            "url": link,
+                            "size": int(entry["Size"]),
+                            "folders": folders,
+                        }
+                    )
+            if len(previous) >= int(data.get("TotalFiles") or 0):
+                break
+            if len(previous) == count_before:
+                raise ValueError("OpenDrive returned an incomplete folder listing.")
+            offset += len(files)
+    return items, title
+
+
+def _is_opendrive(host):
+    return host in ("od.lk", "opendrive.com") or host.endswith(
+        (".od.lk", ".opendrive.com")
+    )
+
+
+def _opendrive(parts):
+    path = parts.path.rstrip("/")
+    if path in ("/files", "/folders") and parts.query:
+        path += "/" + parts.query.split("&")[0]
+    match = re.fullmatch(
+        r"/(fl|s|folders|f|files|d|download)/([A-Za-z0-9_-]+)(/.*)?", path
+    )
+    if not match:
+        return None
+    kind, ident, tail = match.groups()
+    if kind == "d" or (kind == "files" and tail):
+        title = unquote(path.split("/")[-1])
+        return [{"title": title, "url": parts.geturl()}], title
+    with requests.Session() as session:
+        if kind in ("fl", "s", "folders"):
+            return _opendrive_folder(session, ident)
+        page = _get(session, f"https://od.lk/f/{ident}")
+        soup = BeautifulSoup(page.content, "html.parser")
+        button = soup.select_one(
+            'a[href^="/download/"], a[aria-label="Download"][href]'
+        )
+        if not button:
+            raise ValueError("OpenDrive file unavailable or private.")
+        url = urljoin(page.url, button["href"])
+        if not _is_opendrive(_host(url)):
+            raise ValueError("Unexpected OpenDrive download address.")
+        heading = soup.select_one("h3") or soup.title
+        title = (
+            heading.get_text(strip=True).removesuffix(" - OpenDrive")
+            if heading
+            else ident
+        )
+        return [{"title": title, "url": url}], title
+
+
 def inspect_url(url, *, direct=False):
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
     host = _host(url)
+    if _is_opendrive(host) and (share := _opendrive(parts)):
+        return share
     path = parts.path.rstrip("/")
     if (
         not direct

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import base64
 import io
+import json
 import tempfile
 import threading
 import unittest
@@ -43,6 +44,88 @@ class FileHostTests(unittest.TestCase):
                 self.assertEqual(hosts._resolve(None, items[0]), expected)
         self.assertIsNone(hosts.inspect_url("https://mega.nz.example/file/id"))
         self.assertIsNone(hosts.inspect_url("https://example.org/track.mp3"))
+
+    def test_opendrive_file_and_direct_links(self):
+        page = response(
+            b'<title>Notes.txt - OpenDrive</title><a href="/download/abc_1"></a>'
+        )
+        page.url = "https://od.lk/f/abc_1"
+        with (
+            patch.object(
+                requests.Session, "get", side_effect=[page, response(b"notes")]
+            ),
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            items, title = hosts.inspect_url("https://www.opendrive.com/files?abc_1")
+            self.assertEqual(title, "Notes.txt")
+            path = hosts.download(items[0], folder, Mock(), threading.Event())
+            self.assertEqual(path.read_bytes(), b"notes")
+        url = "https://od.lk/d/abc_1/Some%20Notes.txt"
+        self.assertEqual(
+            hosts.inspect_url(url),
+            ([{"title": "Some Notes.txt", "url": url}], "Some Notes.txt"),
+        )
+        self.assertIsNone(hosts.inspect_url("https://od.lk.example/f/abc_1"))
+
+    def test_opendrive_folder_pages_and_subfolders(self):
+        def file(name):
+            return {
+                "Name": name,
+                "Size": "17",
+                "DownloadLink": f"https://od.lk/d/{name}/{name}",
+            }
+
+        def listing(name, filename, total, children=()):
+            return response(
+                json.dumps(
+                    {
+                        "Name": name,
+                        "Files": [file(filename)],
+                        "TotalFiles": total,
+                        "Folders": children,
+                    }
+                ).encode()
+            )
+
+        with (
+            patch.object(
+                requests.Session,
+                "get",
+                side_effect=[
+                    response(b'<div data-csrftoken="sample"></div>') for _ in range(2)
+                ],
+            ),
+            patch.object(
+                requests.Session,
+                "post",
+                side_effect=[
+                    listing(
+                        "Root",
+                        "one",
+                        2,
+                        [{"Name": "Sub", "Link": "https://od.lk/fl/child"}],
+                    ),
+                    listing("Root", "two", 2),
+                    listing("Sub", "three", 1),
+                ],
+            ) as post,
+        ):
+            rows, title = hosts.inspect_url("https://od.lk/fl/root")
+        self.assertEqual(title, "Root")
+        self.assertEqual([row["title"] for row in rows], ["one", "two", "three"])
+        self.assertEqual(rows[-1]["folders"], ["Sub"])
+        self.assertEqual(
+            [c.kwargs["data"]["offset"] for c in post.call_args_list], [0, 1, 0]
+        )
+
+    def test_opendrive_unavailable(self):
+        with (
+            patch.object(
+                requests.Session, "get", return_value=response(b"<p>Private</p>")
+            ),
+            self.assertRaisesRegex(ValueError, "unavailable"),
+        ):
+            hosts.inspect_url("https://od.lk/f/private")
 
     def test_hotlink_public_form(self):
         session = Mock(headers={})
