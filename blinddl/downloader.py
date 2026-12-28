@@ -11,7 +11,6 @@ only by the user's max_concurrent setting.
 """
 
 import base64
-from contextlib import contextmanager
 import enum
 import json
 import os
@@ -20,6 +19,7 @@ import shutil
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 from . import (
     adult_backend,
@@ -29,6 +29,7 @@ from . import (
     awake,
     book_backend,
     deezer_backend,
+    filehost_backend,
     musicdl_backend,
     sideb_backend,
     soulseek_backend,
@@ -52,7 +53,7 @@ FINISHED_STATUSES = (STATUS_DONE, STATUS_ERROR, STATUS_CANCELLED)
 
 PAUSABLE_KINDS = frozenset({
     "adult", "applemusic", "archive", "audiobook", "book", "soulseek",
-    "torrent", "ytdlp",
+    "filehost", "torrent", "ytdlp",
 })
 
 ADD_QUEUED = "queued"
@@ -150,7 +151,7 @@ class DownloadItem:
         # for a download that was asked for on its own.
         self.folder = safe_folder(folder)
         # "ytdlp", "musicdl", "sideb", "adult", "book", "audiobook",
-        # "archive", "soulseek" or "torrent"
+        # "archive", "filehost", "soulseek" or "torrent"
         self.kind = kind
         self.payload = payload  # URL string, musicdl SongInfo, or result dict
         self.audio_only = audio_only
@@ -610,6 +611,10 @@ class DownloadQueue:
         item = DownloadItem(title=title, kind="torrent", payload=payload,
                             audio_only=False)
         return self.add(item)
+
+    def add_filehost(self, payload, folder=""):
+        return self.add(DownloadItem(payload["title"], "filehost", payload,
+                                     audio_only=False, folder=folder))
 
     def add_archive(self, payload, title):
         item = DownloadItem(title=title, kind="archive", payload=payload,
@@ -1157,7 +1162,7 @@ class DownloadQueue:
                     result = self._run_book(item)
                 elif item.kind == "audiobook":
                     result = self._run_audiobook(item)
-                elif item.kind == "archive":
+                elif item.kind in ("archive", "filehost"):
                     result = self._run_archive(item)
                 elif item.kind == "soulseek":
                     result = self._run_soulseek(item)
@@ -1417,6 +1422,9 @@ class DownloadQueue:
                         max(total - downloaded, 0) / rate)
             self._notify(item, throttle=True)
 
+        if item.kind == "filehost":
+            return filehost_backend.download(
+                item.payload, self._out_dir(item), progress, item.cancel_event)
         return archive_backend.download(
             item.payload, self._out_dir(item), progress_cb=progress,
             cancel_event=item.cancel_event,

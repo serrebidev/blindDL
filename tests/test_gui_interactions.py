@@ -1176,6 +1176,19 @@ class GuiInteractionTests(unittest.TestCase):
         panel.shutdown()
         panel.Destroy()
 
+    def test_original_file_url_tab_queues_without_conversion(self):
+        panel = UrlPanel(self.host, self.frame)
+        self.frame.queue.add_filehost = mock.Mock(return_value=None)
+        url = "https://example.org/track.mp3"
+        with mock.patch("blinddl.gui.url_panel.wx.CallAfter",
+                        side_effect=lambda callback, *args: callback(*args)):
+            panel._inspect(url, False, direct=True)
+        self.frame.queue.add_filehost.assert_called_once_with(
+            {"url": url, "title": "track.mp3"}, ""
+        )
+        panel.shutdown()
+        panel.Destroy()
+
     def test_soulseek_link_in_url_tab_uses_the_soulseek_queue(self):
         panel = UrlPanel(self.host, self.frame)
         item = {

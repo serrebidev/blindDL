@@ -169,6 +169,17 @@ Books prefer EPUB and plain text over scanned PDFs, land in a `Books` subfolder,
 
 Ctrl+Shift+S chooses which sites each source searches, and newly supported sites are enabled automatically. Book searches ask Library Genesis directly and Memory of the World's federated Calibre libraries, and Library Genesis results resolve through the public LibGen mirrors. Z-Library is in the book search too: its catalogue answers without an account, and downloading from it uses your own Z-Library sign-in — Settings, Accounts, Z-Library, where blindDL keeps only the session the site returns and never your password.
 
+## File hosting links
+
+Paste a public share into the **URL** tab and press Enter. BlindDL recognizes these links automatically and saves the original files without converting them. For a direct HTTP or HTTPS file link from another site, select **Original file** before downloading. This mode requires a file response and cannot turn an arbitrary web page into a download.
+
+- MEGA files and folders, including links to a file or subfolder inside a share. Include the full link with its # key. BlindDL decrypts locally and verifies each file.
+- MediaFire files and folders, Pixeldrain files and lists, SwissTransfer transfers, and Filebin bins. For multiple files, choose individual entries or **Select all**. MEGA and MediaFire keep nested folders.
+- Public file links from Dropbox, Google Drive, OneDrive, pCloud, Yandex Disk, Sendspace, Upload.ee, Krakenfiles, Buzzheavier, Workupload, TmpSend, Send.cm and 1fichier. WeTransfer downloads the whole transfer.
+- Direct files from Catbox, Litterbox, file.io, transfer.sh, GitHub release assets, Hugging Face resolve links and SourceForge project files. Direct archive links ending in .zip, .7z, .rar, .tar, .gz, .xz, .bz2 or .iso also work automatically.
+
+Host limits still apply. Password prompts, sign-in and CAPTCHA challenges are unsupported. Resuming a paused file starts that file again. The local queue stores share URLs and MEGA file keys so it can retry downloads. Keep queue data private. If you use Soulseek, check your library sharing settings before downloading private files.
+
 ## Podcast archiver
 
 Tools, **Podcast archiver** (Ctrl+Shift+P) reconstructs a podcast's complete feed history. Paste a podcast RSS or Apple Podcasts link into the ordinary URL tab and BlindDL opens the archiver automatically; the Download and Play URL buttons both recognize it. You can also choose **Podcasts** on the Search tab or open the tool directly and type a name. BlindDL searches Apple Podcasts, gPodder, fyyd, and Podverse in parallel, merges duplicate feed addresses, and identifies the matching directories in the accessible results list. The current feed is always read first. **Include Wayback Machine feed history** then finds up to 5,000 unique old copies of every discovered feed URL, reads them concurrently, and merges their playable episodes into one newest-first list.

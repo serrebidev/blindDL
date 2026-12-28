@@ -9,8 +9,15 @@ import threading
 import wx
 
 from .. import (
-    adult_backend, applemusic_backend, deezer_backend, podcast_archiver,
-    preview, sideb_backend, soulseek_backend, ytdlp_backend,
+    adult_backend,
+    applemusic_backend,
+    deezer_backend,
+    filehost_backend,
+    podcast_archiver,
+    preview,
+    sideb_backend,
+    soulseek_backend,
+    ytdlp_backend,
 )
 from ..downloader import addition_summary
 from .format_dialog import FormatDialog
@@ -30,11 +37,11 @@ class UrlPanel(wx.Panel):
 
         label = wx.StaticText(self, label="&URL:")
         self.url_text = wx.TextCtrl(self, style=wx.TE_PROCESS_ENTER)
-        self.url_text.SetName("Media or podcast URL")
+        self.url_text.SetName("Media, file share or podcast URL")
         self.url_text.Bind(wx.EVT_TEXT_ENTER, self.on_download)
 
         self.format_radio = wx.RadioBox(
-            self, label="Media format", choices=["Audio", "Video"],
+            self, label="Media format", choices=["Audio", "Video", "Original file"],
             majorDimension=1, style=wx.RA_SPECIFY_ROWS,
         )
         self.format_radio.SetSelection(0 if frame.config["audio_only"] else 1)
@@ -132,13 +139,14 @@ class UrlPanel(wx.Panel):
         if not url:
             self.frame.announce("Enter a URL.")
             return
-        if podcast_archiver.looks_like_podcast_url(url):
+        direct = self.format_radio.GetSelection() == 2
+        if not direct and podcast_archiver.looks_like_podcast_url(url):
             self._open_podcast_archiver(url)
             return
         audio_only = self.format_radio.GetSelection() == 0
         self.download_btn.Disable()
         self.frame.announce("Reading URL...")
-        threading.Thread(target=self._inspect, args=(url, audio_only),
+        threading.Thread(target=self._inspect, args=(url, audio_only, direct),
                          daemon=True).start()
 
     def on_exact_stream(self, event):
@@ -213,7 +221,7 @@ class UrlPanel(wx.Panel):
         finally:
             dialog.Destroy()
 
-    def _inspect(self, url, audio_only):
+    def _inspect(self, url, audio_only, direct=False):
         if soulseek_backend.is_soulseek_uri(url):
             try:
                 items, title = soulseek_backend.resolve_uri(
@@ -223,6 +231,17 @@ class UrlPanel(wx.Panel):
                 wx.CallAfter(self._inspect_failed, str(exc))
                 return
             wx.CallAfter(self._inspect_done, items, title, True, "soulseek")
+            return
+        try:
+            share = filehost_backend.inspect_url(url, direct=direct)
+            if direct and share is None:
+                raise ValueError("Enter an HTTP or HTTPS file URL.")
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            wx.CallAfter(self._inspect_failed, str(exc))
+            return
+        if share is not None:
+            items, title = share
+            wx.CallAfter(self._inspect_done, items, title, False, "filehost")
             return
         adult_error = None
         if adult_backend.is_supported_url(url):
@@ -300,7 +319,14 @@ class UrlPanel(wx.Panel):
             return
         all_items = items
         if len(items) > 1:
-            dialog = ItemPickerDialog(self, items, title)
+            if engine == "filehost":
+                dialog = ItemPickerDialog(self, items, title, columns=(
+                    ("File", 350, lambda row: row["title"]),
+                    ("Folder", 200, lambda row: "/".join(row.get("folders", []))),
+                    ("Size", 110, lambda row: ytdlp_backend.format_size(row["size"]) if "size" in row else ""),
+                ))
+            else:
+                dialog = ItemPickerDialog(self, items, title)
             if dialog.ShowModal() != wx.ID_OK:
                 dialog.Destroy()
                 self.frame.announce("Cancelled.")
@@ -325,6 +351,8 @@ class UrlPanel(wx.Panel):
                     added.append(self.frame.queue.add_applemusic(
                         item["url"], item["title"], folder=folder
                     ))
+                elif engine == "filehost":
+                    added.append(self.frame.queue.add_filehost(item, folder))
                 elif engine == "soulseek":
                     added.append(
                         self.frame.queue.add_soulseek(item, item["title"])
