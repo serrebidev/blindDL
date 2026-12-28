@@ -178,6 +178,8 @@ Paste a public share into the **URL** tab and press Enter. BlindDL recognizes th
 - Public file links from HotLink.cc, Dropbox, Google Drive, OneDrive, pCloud, Yandex Disk, Sendspace, Upload.ee, Krakenfiles, Buzzheavier, Workupload, TmpSend, Send.cm and 1fichier. WeTransfer downloads the whole transfer.
 - Direct files from Catbox, Litterbox, file.io, transfer.sh, GitHub release assets, Hugging Face resolve links and SourceForge project files. Direct archive links ending in .zip, .7z, .rar, .tar, .gz, .xz, .bz2 or .iso also work automatically.
 
+BlindDL also checks public download pages for free download forms, countdowns and file links on hosts such as Katfile, Drop.download, DailyUploads and Userscloud. It downloads files itself. No pyLoad or JDownloader installation is needed. A recognized host may still require a browser or an account.
+
 Host limits still apply. Password prompts, sign-in and CAPTCHA challenges are unsupported. Resuming a paused file starts that file again. The local queue stores share URLs and MEGA file keys so it can retry downloads. Keep queue data private. If you use Soulseek, check your library sharing settings before downloading private files.
 
 ## Podcast archiver

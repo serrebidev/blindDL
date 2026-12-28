@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
+from defusedxml import ElementTree
 from pathvalidate import sanitize_filename
 
 from . import mega_backend
@@ -20,8 +21,222 @@ _LINKS = {
     "upload.ee": "a#d_l",
     "1fichier.com": "a.ok.btn-orange",
 }
+# Public file pages reviewed against pyLoad 0348cbc. Media stays with yt-dlp.
+_PUBLIC_PAGES = frozenset(
+    [
+        "hotlink.cc",
+        "remixshare.com",
+        "180upload.com",
+        "clicknupload.com",
+        "clicknupload.org",
+        "clicknupload.cc",
+        "clicknupload.to",
+        "clicknupload.me",
+        "clicknupload.link",
+        "clicknupload.club",
+        "clicknupload.click",
+        "clicknupload.red",
+        "cosmobox.org",
+        "cramit.in",
+        "dailyuploads.net",
+        "ddl.to",
+        "ddownload.com",
+        "downup.space",
+        "drop.download",
+        "easybytez.com",
+        "exashare.com",
+        "file.al",
+        "filefox.cc",
+        "filejoker.net",
+        "fileom.com",
+        "fileq.net",
+        "filerice.com",
+        "filerio.in",
+        "filerio.com",
+        "file-upload.com",
+        "fireget.com",
+        "fistfast.net",
+        "hugefiles.net",
+        "junocloud.me",
+        "katfile.com",
+        "katfile.cloud",
+        "katfile.online",
+        "mexa.sh",
+        "mexashare.com",
+        "movreel.com",
+        "mp4upload.com",
+        "nippyshare.com",
+        "nosupload.com",
+        "novafile.com",
+        "novafile.org",
+        "rapidfileshare.net",
+        "rarefile.net",
+        "safesharing.eu",
+        "secureupload.eu",
+        "streamcloud.eu",
+        "suprafiles.me",
+        "sfiles.org",
+        "tusfiles.net",
+        "tusfiles.com",
+        "uploadrocket.net",
+        "uploadship.com",
+        "userscloud.com",
+        "userupload.net",
+        "vidplay.net",
+        "worldbytez.com",
+        "ani-stream.com",
+        "backin.net",
+        "cloudshares.net",
+        "cloudsix.me",
+        "eyesfile.ca",
+        "file4safe.com",
+        "fileband.com",
+        "filedwon.com",
+        "fileparadox.in",
+        "filevice.com",
+        "hostingbulk.com",
+        "junkyvideo.com",
+        "ravishare.com",
+        "salefiles.com",
+        "sendmyway.com",
+        "sharebeast.com",
+        "sharesix.com",
+        "thefile.me",
+        "verzend.be",
+        "xvidstage.com",
+        "101shared.com",
+        "4upfiles.com",
+        "filemaze.ws",
+        "filenuke.com",
+        "linkzhost.com",
+        "mightyupload.com",
+        "rockdizfile.com",
+        "sharerepo.com",
+        "shareswift.com",
+        "uploadbaz.com",
+        "uploadc.com",
+        "vidbull.com",
+        "zalaa.com",
+        "zomgupload.com",
+        "androidfilehost.com",
+        "2shared.com",
+        "4shared.com",
+        "4shared-china.com",
+        "data.hu",
+        "d-h.st",
+        "fileshark.pl",
+        "filefactory.com",
+        "file-upload.net",
+        "filepup.net",
+        "fuckingfast.co",
+        "gamefront.com",
+        "hitfile.net",
+        "hil.to",
+        "letsupload.co",
+        "letsupload.cc",
+        "rapidgator.net",
+        "rapidgator.asia",
+        "rg.to",
+        "shareplace.org",
+        "shareplace.com",
+        "solidfiles.com",
+        "unibytes.com",
+        "upstore.net",
+        "upsto.re",
+        "alfafile.net",
+        "anonfiles.com",
+        "anonfile.com",
+        "basketbuild.com",
+        "bayfiles.com",
+        "cloudzilla.to",
+        "czshare.com",
+        "sdilej.cz",
+        "darkibox.com",
+        "dataport.cz",
+        "datoid.cz",
+        "datoid.sk",
+        "datoid.pl",
+        "depositfiles.com",
+        "dfiles.eu",
+        "dfiles.ru",
+        "dl.free.fr",
+        "easyupload.io",
+        "edisk.cz",
+        "euroshare.eu",
+        "extmatrix.com",
+        "fastshare.cz",
+        "fastshare.cloud",
+        "fikper.com",
+        "filestore.to",
+        "fileboom.me",
+        "fboom.me",
+        "filecloud.io",
+        "ifile.it",
+        "mihd.net",
+        "filer.net",
+        "files.mail.ru",
+        "flyfiles.net",
+        "fshare.vn",
+        "gigapeta.com",
+        "goo.im",
+        "hellshare.cz",
+        "hostuje.net",
+        "ifolder.ru",
+        "ironfiles.net",
+        "jumbofiles.com",
+        "keep2share.cc",
+        "keep2s.cc",
+        "k2s.cc",
+        "kingfiles.net",
+        "load.to",
+        "megarapid.cz",
+        "sharerapid.cz",
+        "megadysk.pl",
+        "megashares.com",
+        "megaup.net",
+        "mystore.to",
+        "narod.ru",
+        "nitrobit.net",
+        "nitroflare.com",
+        "nitro.download",
+        "nofile.io",
+        "oboom.io",
+        "promptfile.com",
+        "quickshare.cz",
+        "rapidu.net",
+        "rghost.net",
+        "rghost.ru",
+        "sendit.cloud",
+        "share4web.com",
+        "sizedrive.com",
+        "speedyshare.com",
+        "speedy.sh",
+        "tenlua.vn",
+        "turbobit.net",
+        "trbbt.net",
+        "turbo.to",
+        "turbo.cc",
+        "turb.pw",
+        "trbt.cc",
+        "uloz.to",
+        "ulozto.cz",
+        "ulozto.sk",
+        "ulozto.net",
+        "ulozisko.sk",
+        "upfile.vn",
+        "uplea.com",
+        "uploadgig.com",
+        "uptobox.com",
+        "uptobox.eu",
+        "uptobox.link",
+        "wrzuc.to",
+        "yourfiles.to",
+    ]
+)
 _HOSTS = {
-    "hotlink.cc",
+    "webshare.cz",
+    "en.webshare.cz",
+    *_PUBLIC_PAGES,
     "mega.nz",
     "mega.co.nz",
     "mega.io",
@@ -181,18 +396,118 @@ def inspect_url(url, *, direct=False):
     return [{"title": title, "url": url}], title
 
 
-def _hotlink(session, url, cancel_event):
-    page = _get(session, url)
+def _public_file(session, url, cancel_event):
+    """Follow public file controls only. Never execute page scripts."""
+    host = _host(url)
+    page = _get(session, url, stream=True)
     for step in range(3):
-        soup = BeautifulSoup(page.content, "html.parser")
+        try:
+            page.raise_for_status()
+        except requests.HTTPError:
+            page.close()
+            raise
+        if (
+            "html" not in page.headers.get("Content-Type", "text/html").lower()
+            and "json" not in page.headers.get("Content-Type", "").lower()
+        ):
+            return page
+        with page:
+            soup = BeautifulSoup(page.content, "html.parser")
+            text = page.text
+        session.headers["Referer"] = page.url or url
         for link in soup.select("a[href]"):
-            target = urljoin(url, link["href"])
-            if re.fullmatch(r"fs[0-9]+\.hotlink\.cc", _host(target)):
+            target = urljoin(page.url or url, link["href"])
+            if re.fullmatch(
+                r"(?:fs|s|srv|cdn-?)\d+\." + re.escape(host), _host(target)
+            ):
+                return target
+            if host == "userscloud.com" and _host(target).endswith(".usercdn.com"):
                 return target
         if soup.select_one(".g-recaptcha, .h-captcha, .cf-turnstile, input[name=code]"):
-            raise ValueError("HotLink requires a CAPTCHA.")
-        form = soup.select_one('form[name="F1"], form#F1')
-        if not form or step == 2:
+            raise ValueError(f"{host} requires a CAPTCHA.")
+        timer = soup.select_one(".seconds b, #countdown_str span, #countdown, #seconds")
+        duration = (
+            re.search(r"\d+", timer.get_text())
+            if timer
+            else re.search(r"(?<=estimated_time = )\d+", text)
+        )
+        if duration:
+            seconds = int(duration[0])
+            if seconds > 300:
+                raise ValueError(f"{host} transfer limit reached. Try again later.")
+            if cancel_event.wait(seconds + 1):
+                raise InterruptedError("Download cancelled.")
+        link = soup.select_one(
+            "a[download][href], a#downloadbtn, a#downloadButton, a#direct_link, a#dlink, a.big_button, a.select, a.btn-info.center-block, "
+            "a[href*='/file_download/'], a[href*='?download_token='], a[href*='/files/'][href*='easybytez'], "
+            "a.btn-download, a.btn-free, a.btn-upload-free, .download_box_button a, "
+            "a[title=download], a[href*='/download/redirect/'], a[href*='/cgi-bin/dl.cgi/'], "
+            "a[href*='filefactory.com/get'], a[href*='shareplace.org/'][href*='?pt='], "
+            "a[href*='cdn-'][href*='letsupload.'], input[name=d3link]"
+        )
+        if (
+            link
+            and (value := link.get("href") or link.get("value"))
+            and not value.startswith(("#", "javascript:"))
+        ):
+            return urljoin(page.url or url, value)
+        if host == "nofile.io" and (
+            button := soup.select_one("[data-url*='.nofilecdn.io/']")
+        ):
+            return button["data-url"]
+        if host in (
+            "fileom.com",
+            "remixshare.com",
+            "mexa.sh",
+            "mexashare.com",
+            "megaup.net",
+        ) or host.startswith("clicknupload."):
+            match = re.search(
+                r"""(?:var (?:url2|uri)\s*=|document\.location\s*=|window\.(?:open|location\.replace)\()\s*["'](https?://[^"']+)""",
+                text,
+            )
+            if match:
+                return match[1]
+        if host == "androidfilehost.com" and (fid := soup.select_one("input#fid")):
+            mirrors = session.post(
+                "https://androidfilehost.com/libs/otf/mirrors.otf.php",
+                headers={"X-MOD-SBB-CTYPE": "xhr"},
+                data={
+                    "action": "getdownloadmirrors",
+                    "submit": "submit",
+                    "fid": fid["value"],
+                },
+                timeout=30,
+            )
+            mirrors.raise_for_status()
+            return mirrors.json()["MIRRORS"][0]["url"]
+        embedded = re.search(
+            r"""(?:["']?downloadUrl["']?\s*[:=]|product_download_url\s*=)\s*["'](https?://[^"']+)""",
+            text.replace(r"\/", "/"),
+        )
+        if embedded:
+            return embedded[1]
+        if host in (
+            "2shared.com",
+            "fuckingfast.co",
+            "rapidgator.net",
+            "rg.to",
+            "rapidgator.asia",
+        ):
+            match = re.search(
+                r"""(?:window\.open\(|window\.location\s*=|return\s+)\s*["'](https?://[^"']+)""",
+                text,
+            )
+            if match and _host(match[1]).split(".")[-2:] == host.split(".")[-2:]:
+                return match[1]
+        control = soup.select_one(
+            "form input[name=op][value=download1], form input[name=op][value=download2]"
+        )
+        if not control or step == 2:
+            break
+        form = control.find_parent("form")
+        action = urljoin(page.url or url, form.get("action") or "")
+        if _host(action) != host or urlsplit(action).scheme not in ("https", "http"):
             break
         fields = {
             field["name"]: field.get("value", "")
@@ -202,17 +517,9 @@ def _hotlink(session, url, cancel_event):
         }
         if fields.get("op") not in ("download1", "download2"):
             break
-        timer = soup.select_one(".seconds b, #countdown_str span")
-        if timer:
-            seconds = int(timer.get_text(strip=True))
-            if not 0 <= seconds <= 300:
-                raise ValueError("HotLink transfer limit reached. Try again later.")
-            if cancel_event.wait(seconds + 1):
-                raise InterruptedError("Download cancelled.")
-        page = session.post(url, data=fields, headers={"Referer": url}, timeout=30)
-        page.raise_for_status()
+        page = session.post(action, data=fields, stream=True, timeout=30)
     raise ValueError(
-        "HotLink offered no free download. Check availability, quota or premium requirements."
+        f"{host} offered no public file. Check availability, quota or sign-in requirements."
     )
 
 
@@ -225,8 +532,21 @@ def _resolve(session, item, cancel_event=None):
     query = parse_qs(parts.query)
     path = parts.path.rstrip("/")
     ident = path.split("/")[-1]
-    if host == "hotlink.cc":
-        return _hotlink(session, url, cancel_event)
+    if host in _PUBLIC_PAGES:
+        return _public_file(session, url, cancel_event)
+    if host in ("webshare.cz", "en.webshare.cz"):
+        match = re.search(r"/file/([\w-]+)", url)
+        if match:
+            response = session.post(
+                "https://webshare.cz/api/file_link/",
+                data={"ident": match[1]},
+                timeout=30,
+            )
+            response.raise_for_status()
+            link = ElementTree.fromstring(response.content).findtext("link")
+            if link:
+                return link
+        raise ValueError("Webshare file unavailable.")
     if host in ("dropbox.com", "onedrive.live.com", "1drv.ms"):
         query.pop("raw", None)
         query["dl" if host == "dropbox.com" else "download"] = ["1"]
@@ -353,6 +673,8 @@ def _resolve(session, item, cancel_event=None):
 
 
 def _open_file(session, url):
+    if isinstance(url, requests.Response):
+        return url
     response = _get(session, url, stream=True)
     if "text/html" not in response.headers.get("Content-Type", "").lower():
         return response

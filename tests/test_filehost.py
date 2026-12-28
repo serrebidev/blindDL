@@ -45,13 +45,13 @@ class FileHostTests(unittest.TestCase):
         self.assertIsNone(hosts.inspect_url("https://example.org/track.mp3"))
 
     def test_hotlink_public_form(self):
-        session = Mock()
-        session.get.return_value.content = (
+        session = Mock(headers={})
+        session.get.return_value = response(
             b'<form name="F1"><input type="hidden" name="op" value="download1">'
             b'<input type="submit" name="method_premium" value="Premium"></form>'
             b'<span class="seconds"><b>3</b></span>'
         )
-        session.post.return_value.content = (
+        session.post.return_value = response(
             b'<a href="https://fs12.hotlink.cc/file.zip">Download</a>'
         )
         items, _ = hosts.inspect_url("https://hotlink.cc/example")
@@ -62,9 +62,47 @@ class FileHostTests(unittest.TestCase):
         )
         event.wait.assert_called_once_with(4)
         self.assertEqual(session.post.call_args.kwargs["data"], {"op": "download1"})
-        session.get.return_value.content = b'<div class="g-recaptcha"></div>'
+        session.get.return_value = response(b'<div class="g-recaptcha"></div>')
         with self.assertRaisesRegex(ValueError, "CAPTCHA"):
             hosts._resolve(session, items[0], event)
+
+    def test_public_forms_stream_without_requesting_the_file_twice(self):
+        items, _ = hosts.inspect_url("https://katfile.com/abcdefghijkl/file.zip")
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(
+                requests.Session,
+                "get",
+                return_value=response(
+                    b'<form><input name="op" type="hidden" value="download2"></form>'
+                ),
+            ) as get,
+            patch.object(
+                requests.Session,
+                "post",
+                return_value=response(b"abc", **{"Content-Type": "application/zip"}),
+            ),
+        ):
+            saved = hosts.download(items[0], folder, Mock(), threading.Event())
+            self.assertEqual(saved.read_bytes(), b"abc")
+            get.assert_called_once()
+
+    def test_public_page_links(self):
+        for host, html in [
+            ("solidfiles.com", b'{"downloadUrl":"https://cdn.example/file"}'),
+            ("4shared.com", b'<input name="d3link" value="https://cdn.example/file">'),
+            (
+                "data.hu",
+                b'<div class="download_box_button"><a href="https://cdn.example/file"></a></div>',
+            ),
+        ]:
+            with self.subTest(host=host):
+                session = Mock(headers={})
+                session.get.return_value = response(html)
+                items, _ = hosts.inspect_url(f"https://{host}/id")
+                self.assertEqual(
+                    hosts._resolve(session, items[0]), "https://cdn.example/file"
+                )
 
     def test_mediafire_folder(self):
         session = Mock(headers={})
