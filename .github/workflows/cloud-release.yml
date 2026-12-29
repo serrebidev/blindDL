@@ -64,8 +64,18 @@ jobs:
           v="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' blinddl/__init__.py)"
           [ -n "$v" ] || { echo "::error::No __version__ in blinddl/__init__.py"; exit 1; }
           if [ "$DRY_RUN" != "true" ]; then
-            if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then
-              echo "::error::v$v is already tagged. Commit 'chore: release X.Y.Z' with the new version first."; exit 1
+            # A re-run after a partial publish resumes around the tag: an
+            # existing tag is fine when it points at HEAD, or at a commit
+            # carrying this same version (the release commit just behind a
+            # workflow-only fix on main). A tag for another version fails.
+            tagged="$(git ls-remote --tags origin "refs/tags/v$v" | awk '{print $1}')"
+            if [ -n "$tagged" ] && [ "$tagged" != "$(git rev-parse HEAD)" ]; then
+              git fetch -q --depth 1 origin "+refs/tags/v$v:refs/tags/v$v"
+              tagged_v="$(git show "v$v:blinddl/__init__.py" | sed -n 's/^__version__ = "\(.*\)"$/\1/p')"
+              if [ "$tagged_v" != "$v" ]; then
+                echo "::error::v$v is already tagged at $tagged for version $tagged_v. Commit 'chore: release X.Y.Z' with the new version first."; exit 1
+              fi
+              echo "Resuming v$v: tag v$v already exists at $tagged."
             fi
             [ -n "$NOTES" ] || { echo "::error::A real release needs the notes input."; exit 1; }
           fi
@@ -162,11 +172,36 @@ jobs:
       - name: Tag on Forgejo and GitHub
         run: |
           set -euo pipefail
-          git tag "v$V" "$SHA"
           auth="$(printf 'x-access-token:%s' "$FORGEJO_TOKEN" | base64 -w0)"
-          git -c "http.https://git.serrebiradio.com/.extraheader=Authorization: Basic $auth" \
-            push https://git.serrebiradio.com/serrebi/blindDL.git "v$V"
-          git push origin "v$V"
+          forgejo_url="https://git.serrebiradio.com/serrebi/blindDL.git"
+          forgejo_at="$(git -c "http.https://git.serrebiradio.com/.extraheader=Authorization: Basic $auth" \
+            ls-remote --tags "$forgejo_url" "refs/tags/v$V" | awk '{print $1}')"
+          github_at="$(git ls-remote --tags origin "refs/tags/v$V" | awk '{print $1}')"
+          # Resume around an existing tag: the forges must agree on it and
+          # it must be a commit carrying this version; only a forge missing
+          # the tag gets a push. No tag anywhere: tag HEAD as before.
+          target="$SHA"
+          if [ -n "$forgejo_at" ] || [ -n "$github_at" ]; then
+            if [ -n "$forgejo_at" ] && [ -n "$github_at" ] && [ "$forgejo_at" != "$github_at" ]; then
+              echo "::error::v$V points at $forgejo_at on Forgejo but $github_at on GitHub."; exit 1
+            fi
+            target="${forgejo_at:-$github_at}"
+            tagged_v="$(git show "$target:blinddl/__init__.py" | sed -n 's/^__version__ = "\(.*\)"$/\1/p')"
+            [ "$tagged_v" = "$V" ] || { echo "::error::v$V points at $target, which carries version $tagged_v, not $V."; exit 1; }
+            echo "Resuming v$V: tag v$V already exists at $target."
+          fi
+          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            [ "$(git rev-parse "v$V")" = "$target" ] || { echo "::error::Local tag v$V points at $(git rev-parse "v$V"), not $target."; exit 1; }
+          else
+            git tag "v$V" "$target"
+          fi
+          if [ -z "$forgejo_at" ]; then
+            git -c "http.https://git.serrebiradio.com/.extraheader=Authorization: Basic $auth" \
+              push "$forgejo_url" "v$V"
+          fi
+          if [ -z "$github_at" ]; then
+            git push origin "v$V"
+          fi
       - name: Create the Forgejo draft with Windows and Linux
         env:
           NOTES: ${{ inputs.notes }}
