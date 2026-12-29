@@ -23,6 +23,60 @@ def response(data, **headers):
 
 
 class FileHostTests(unittest.TestCase):
+    def test_icerbox_free_download(self):
+        url = "https://www.icerbox.com/Ab1Cd2Ef/Example%20file.txt?share=1"
+        items, title = hosts.inspect_url(url)
+        self.assertEqual(title, "Example file.txt")
+        self.assertIsNone(hosts.inspect_url("https://icerbox.com/premium"))
+        self.assertIsNone(hosts.inspect_url("https://icerbox.com.evil/Ab1Cd2Ef"))
+        metadata = response(
+            b'{"data":{"id":"Ab1Cd2Ef","name":"notes.txt","status":"active","free_available":true}}'
+        )
+        event = Mock()
+        event.wait.return_value = event.is_set.return_value = False
+        with (
+            patch.object(
+                requests.Session, "get", side_effect=[metadata, response(b"notes")]
+            ) as get,
+            patch.object(
+                requests.Session,
+                "post",
+                side_effect=[
+                    response(b'{"wait":"30","recaptcha_public":null}'),
+                    response(b'{"url":"https://cdn.icerbox.com/file"}'),
+                ],
+            ) as post,
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            saved = hosts.download(items[0], folder, Mock(), event)
+            self.assertEqual(saved.name, "notes.txt")
+            self.assertEqual(saved.read_bytes(), b"notes")
+        event.wait.assert_called_once_with(31)
+        self.assertEqual(get.call_args.args[0], "https://cdn.icerbox.com/file")
+        self.assertEqual(post.call_count, 2)
+        for step, call in enumerate(post.call_args_list, 1):
+            self.assertEqual(call.args[0], f"https://icerbox.com/api/v1/dl/free/step{step}")
+            self.assertEqual(call.kwargs["json"], {"file": "Ab1Cd2Ef"})
+
+    def test_icerbox_restrictions_and_cancellation(self):
+        items, _ = hosts.inspect_url("https://icerbox.com/Ab1Cd2Ef")
+        session = Mock(headers={})
+        info = {"id": "Ab1Cd2Ef", "status": "active", "free_available": False}
+        session.get.return_value.json.return_value = {"data": info}
+        with self.assertRaisesRegex(ValueError, "premium"):
+            hosts._resolve(session, items[0])
+        session.post.assert_not_called()
+        info["free_available"] = True
+        session.post.return_value.json.return_value = {"recaptcha_public": "key"}
+        with self.assertRaisesRegex(ValueError, "CAPTCHA"):
+            hosts._resolve(session, items[0])
+        event = threading.Event()
+        event.set()
+        session.post.return_value.json.return_value = {"wait": 60}
+        with self.assertRaises(InterruptedError):
+            hosts._resolve(session, items[0], event)
+        self.assertEqual(session.post.call_count, 2)
+
     def test_public_shares(self):
         for url, expected in [
             (

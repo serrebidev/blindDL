@@ -180,6 +180,8 @@ Paste a public share into the **URL** tab and press Enter. BlindDL recognizes th
 
 BlindDL also checks public download pages for free download forms, countdowns and file links on hosts such as Katfile, Drop.download, DailyUploads and Userscloud. It downloads files itself. No pyLoad or JDownloader installation is needed. A recognized host may still require a browser or an account.
 
+For IcerBox, paste a single file link. BlindDL checks whether the file is available for free and waits through the countdown. Premium-only files and downloads that require a CAPTCHA are unsupported.
+
 Host limits still apply. Password prompts, sign-in and CAPTCHA challenges are unsupported. Resuming a paused file starts that file again. The local queue stores share URLs and MEGA file keys so it can retry downloads. Keep queue data private. If you use Soulseek, check your library sharing settings before downloading private files.
 
 ## Podcast archiver

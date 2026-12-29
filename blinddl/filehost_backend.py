@@ -6,6 +6,7 @@ import re
 from email.message import Message
 from itertools import count
 from pathlib import Path
+from threading import Event
 from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
 
 import requests
@@ -448,6 +449,49 @@ def _opendrive(parts):
         return [{"title": title, "url": url}], title
 
 
+def _icerbox_id(path):
+    match = re.fullmatch(r"/([a-zA-Z0-9]{8})(?:/[^/]*)?", path)
+    return match[1] if match else None
+
+
+def _icerbox_file(session, ident, item, cancel_event):
+    api = "https://icerbox.com/api/v1/"
+    session.headers["Referer"] = f"https://icerbox.com/{ident}"
+    metadata = session.get(api + "file", params={"id": ident}, timeout=30)
+    if metadata.status_code == 404:
+        raise ValueError("IcerBox file not found.")
+    metadata.raise_for_status()
+    info = metadata.json().get("data") or {}
+    if info.get("id") != ident or info.get("status") != "active":
+        raise ValueError("This IcerBox file is no longer available.")
+    if not info.get("free_available"):
+        raise ValueError("IcerBox requires premium access for this file.")
+    item["title"] = info.get("name") or item["title"]
+
+    def free_step(step):
+        response = session.post(
+            api + f"dl/free/step{step}", json={"file": ident}, timeout=30
+        )
+        if response.status_code == 429:
+            raise ValueError("IcerBox free download limit reached. Try again later.")
+        response.raise_for_status()
+        data = response.json()
+        if data.get("recaptcha_public"):
+            raise ValueError("IcerBox requires a CAPTCHA. Open the link in a browser.")
+        return data
+
+    wait = int(free_step(1).get("wait", -1))
+    if not 0 <= wait <= 300:
+        raise ValueError("IcerBox free download limit reached. Try again later.")
+    if (cancel_event or Event()).wait(wait + 1):
+        raise InterruptedError("Download cancelled.")
+    target = free_step(2).get("url") or ""
+    parts = urlsplit(target)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("IcerBox did not provide a free download link.")
+    return target
+
+
 def inspect_url(url, *, direct=False):
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -456,6 +500,9 @@ def inspect_url(url, *, direct=False):
     if _is_opendrive(host) and (share := _opendrive(parts)):
         return share
     path = parts.path.rstrip("/")
+    if host == "icerbox.com" and _icerbox_id(path):
+        title = unquote(path.split("/")[-1])
+        return [{"title": title, "url": url}], title
     if (
         not direct
         and host not in _HOSTS
@@ -655,6 +702,8 @@ def _resolve(session, item, cancel_event=None):
     query = parse_qs(parts.query)
     path = parts.path.rstrip("/")
     ident = path.split("/")[-1]
+    if host == "icerbox.com" and (file_id := _icerbox_id(path)):
+        return _icerbox_file(session, file_id, item, cancel_event)
     if host in _PUBLIC_PAGES:
         return _public_file(session, url, cancel_event)
     if host in ("webshare.cz", "en.webshare.cz"):
