@@ -355,3 +355,20 @@ def test_a_checksum_listing_is_replaced_even_at_the_same_size(tmp_path):
     })
     publish_release.upload_assets(client, _release(assets=[old]), [listing])
     assert [call[0] for call in http.calls][:2] == ["DELETE", "POST"]
+
+
+def test_upload_to_a_published_release_adds_only_what_is_missing(tmp_path, monkeypatch):
+    for name in ("a.zip", "b.dmg"):
+        (tmp_path / name).write_bytes(b"12345")
+    published = _release(draft=False, assets=[_asset("a.zip", size=9)])
+    client, http = _client({
+        ("GET", "/releases/tags/v1.2.3"): [(200, published), (200, published)],
+        ("POST", "/releases/42/assets"): [(201, _asset("b.dmg", size=5))],
+    })
+    monkeypatch.setattr(publish_release, "require_token", lambda: "token")
+    monkeypatch.setattr(publish_release, "ForgejoClient", lambda *_args: client)
+    monkeypatch.setattr(publish_release.sys, "argv", [
+        "publish_release.py", "v1.2.3", "--upload", "--assets", "*"])
+    monkeypatch.chdir(tmp_path)
+    assert publish_release.main() == 0
+    assert [method for method, _path, _headers in http.calls] == ["GET", "POST", "GET"]

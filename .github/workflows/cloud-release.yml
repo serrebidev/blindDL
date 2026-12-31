@@ -198,6 +198,9 @@ jobs:
           if [ -z "$forgejo_at" ]; then
             git -c "http.https://git.serrebiradio.com/.extraheader=Authorization: Basic $auth" \
               push "$forgejo_url" "v$V"
+            # Forgejo handles the tag a moment later and publishes a draft that
+            # exists by then, so v0.34.4 went out before its macOS files.
+            sleep 30
           fi
           if [ -z "$github_at" ]; then
             git push origin "v$V"

@@ -806,11 +806,15 @@ def main() -> int:
             raise ReleaseError(
                 f"{options.tag} has no release yet; use --create first."
             )
+        assets = collect_assets(options.assets)
         if not info.get("draft"):
-            raise ReleaseError(
-                f"{options.tag} is already published; refusing to upload."
-            )
-        upload_assets(client, info, collect_assets(options.assets))
+            # Forgejo publishes a draft by itself when it handles the tag
+            # late (v0.34.4 went out without macOS). Files that are missing
+            # may still be added; one that people may have stays as it is.
+            present = {asset.get("name") for asset in info.get("assets", [])}
+            assets = [asset for asset in assets if asset.name not in present]
+            print(f"{options.tag} is already published; adding only what is missing.")
+        upload_assets(client, info, assets)
         return 0
     return publish_one(
         client,
