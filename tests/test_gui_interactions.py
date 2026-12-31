@@ -11,6 +11,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -1946,6 +1947,27 @@ class GuiInteractionTests(unittest.TestCase):
             self.assertFalse(associations.register())
             start.assert_called_with(
                 "ms-settings:defaultapps?registeredAUMID=BlindDL_x!App")
+
+    def test_a_system_package_leaves_updates_to_the_system(self):
+        holder = SimpleNamespace(
+            _closing=False, config={"auto_update": True},
+            announce=mock.Mock())
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "executable",
+                                  os.path.join(folder, "blindDL")), \
+                mock.patch("blinddl.gui.mainframe.UpdateDialog") as dialog:
+            self.assertFalse(updater.updated_by_system())
+            with open(os.path.join(folder, ".release-tag"), "w",
+                      encoding="utf-8") as tag:
+                tag.write("v1.0.0\n")
+            self.assertTrue(updater.updated_by_system())
+            MainFrame._maybe_auto_update(holder, force=True)
+            MainFrame.on_check_updates(holder, None)
+            dialog.assert_not_called()
+        holder.announce.assert_called_once_with(
+            "Your system's software updates include blindDL.")
 
     def test_the_file_type_question_is_asked_once(self):
         holder = SimpleNamespace(

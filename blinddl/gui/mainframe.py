@@ -1009,6 +1009,9 @@ class MainFrame(wx.Frame):
             self.announce("The Microsoft Store updates this copy. Opening it.")
             os.startfile(updater.STORE_UPDATES_URL)  # nosec B606
             return
+        if updater.updated_by_system():
+            self.announce("Your system's software updates include blindDL.")
+            return
         dialog = UpdateDialog(
             self, on_changed=lambda: self.announce("Tools updated. Restart blindDL.")
         )
@@ -1374,7 +1377,7 @@ class MainFrame(wx.Frame):
 
     def _maybe_auto_update(self, force=False):
         if (self._closing or not self.config["auto_update"]
-                or updater.store_app_id()):
+                or updater.store_app_id() or updater.updated_by_system()):
             return
         # A check that is still running has not finished paying for itself;
         # starting a second one would only duplicate the network calls.

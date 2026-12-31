@@ -1784,9 +1784,20 @@ def installed_by_nix():
     return os.path.abspath(__file__).startswith("/nix/store/")
 
 
+def updated_by_system():
+    """Whether the system's own updates replace this copy, so blindDL must not.
+
+    The SerrebiOS DNF package puts .release-tag beside the program; the downloads
+    from the release page have no such file.
+    """
+    return installed_by_nix() or (
+        sys.platform.startswith("linux") and bool(getattr(sys, "frozen", False))
+        and Path(sys.executable).resolve().with_name(".release-tag").is_file())
+
+
 def run_full_update(log, include_winget=True):
     """Update everything. log(str) receives human-readable progress lines."""
-    if installed_by_nix():
+    if updated_by_system():
         log("This copy of blindDL and its tools are updated by your system's "
             "software manager.")
         return False

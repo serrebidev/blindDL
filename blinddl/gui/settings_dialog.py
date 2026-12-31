@@ -21,6 +21,7 @@ from .. import (
     associations,
     soulseek_backend,
     torrent_engine,
+    updater,
     youtube_account,
     ytdlp_backend,
     zlibrary_backend,
@@ -396,7 +397,8 @@ class SettingsDialog(wx.Dialog):
         )
         self.update_check = wx.CheckBox(page, label=update_label)
         self.update_check.SetValue(bool(config["auto_update"]))
-        self.update_check.Enable(not associations.store_app_id())
+        self.update_check.Enable(
+            not (associations.store_app_id() or updater.updated_by_system()))
         self.update_check.SetHelpText(
             "Checks at startup and every "
             f"{int(config['update_check_hours'])} hours after that. Released "
