@@ -946,6 +946,49 @@ def save_path_for(config, fallback_dir):
     return path or fallback_dir
 
 
+_FILE_CODE_RE = re.compile(
+    r"(?:^|[^0-9a-f])([0-9a-f]{32})(?![0-9a-f])", re.IGNORECASE)
+
+
+def _select_file(handle, md5):
+    """Narrow *handle* to the one file whose name carries *md5*.
+
+    True once the choice is settled: the priorities are set, the torrent
+    holds a single file anyway, or no file is named for the code and the
+    torrent stays whole. False while the metadata has not arrived -- a
+    magnet carries no file list, so there is nothing to choose between
+    until it does.
+    """
+    getter = getattr(handle, "torrent_file", None)
+    if getter is None:
+        getter = getattr(handle, "get_torrent_info", None)
+    if getter is None:
+        return True
+    try:
+        info = getter()
+    except Exception:  # noqa: BLE001 - metadata not in yet
+        return False
+    if info is None:
+        return False
+    files = info.files()
+    total = files.num_files()
+    if total <= 1:
+        return True
+    wanted = None
+    for index in range(total):
+        name = str(files.file_path(index)).replace("\\", "/")
+        match = _FILE_CODE_RE.search(name.rsplit("/", 1)[-1])
+        if match and match.group(1).lower() == md5.lower():
+            wanted = index
+            break
+    if wanted is None:
+        return True
+    priorities = [0] * total
+    priorities[wanted] = 4  # libtorrent's default priority, for one file
+    handle.prioritize_files(priorities)
+    return True
+
+
 def download(item, out_dir, config, progress_cb=None, cancel_event=None,
              keep_partial_event=None):
     """Download one torrent, blocking until its files are complete.
@@ -958,6 +1001,13 @@ def download(item, out_dir, config, progress_cb=None, cancel_event=None,
     save_path = save_path_for(config, out_dir)
     torrent = current.add(item, save_path, config)
     delete_partial = bool(config.get("torrent_delete_partial", True))
+    # A row can name one file inside its torrent -- a Last Shelf book is
+    # one file among thousands -- and the torrent is narrowed to that
+    # file as soon as its metadata lands. Progress and completion follow
+    # libtorrent's wanted totals, so they describe the file, not the
+    # whole torrent it rides in.
+    file_md5 = str(item.get("file_md5") or "")
+    file_chosen = not file_md5
 
     def report(**fields):
         if progress_cb is not None:
@@ -985,6 +1035,9 @@ def download(item, out_dir, config, progress_cb=None, cancel_event=None,
             # Only an explicit cancel honours torrent_delete_partial.
             current.remove(torrent, delete_files=False)
             raise TorrentEngineError(message)
+
+        if not file_chosen:
+            file_chosen = _select_file(torrent.handle, file_md5)
 
         report(**_progress(status))
         if status.is_finished or status.is_seeding:

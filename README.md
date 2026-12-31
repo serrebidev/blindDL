@@ -182,6 +182,8 @@ BlindDL also checks public download pages for free download forms, countdowns an
 
 For IcerBox, paste a single file link. BlindDL checks whether the file is available for free and waits through the countdown. Premium-only files and downloads that require a CAPTCHA are unsupported.
 
+For The Last Shelf, paste a book link from thelastshelf.org: the address with the book open, which ends in #b= followed by the book's code. BlindDL asks The Last Shelf's catalog which torrent holds the book and downloads only that book's file out of it, so **Download torrents in blindDL** needs to be on in Settings; with it off, the whole torrent's magnet opens in your own client instead. A book that exists only inside a bundle torrent — one big archive holding thousands of books — cannot be taken out of the bundle yet. The Last Shelf cannot be searched from BlindDL: its search asks for a human check in a browser, so only links work.
+
 Host limits still apply. Password prompts, sign-in and CAPTCHA challenges are unsupported. Resuming a paused file starts that file again. The local queue stores share URLs and MEGA file keys so it can retry downloads. Keep queue data private. If you use Soulseek, check your library sharing settings before downloading private files.
 
 ## Podcast archiver

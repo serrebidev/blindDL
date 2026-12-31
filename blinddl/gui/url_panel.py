@@ -13,6 +13,7 @@ from .. import (
     applemusic_backend,
     deezer_backend,
     filehost_backend,
+    lastshelf_backend,
     podcast_archiver,
     preview,
     sideb_backend,
@@ -232,6 +233,14 @@ class UrlPanel(wx.Panel):
                 return
             wx.CallAfter(self._inspect_done, items, title, True, "soulseek")
             return
+        if lastshelf_backend.is_lastshelf_url(url):
+            try:
+                items, title = lastshelf_backend.resolve_uri(url)
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                wx.CallAfter(self._inspect_failed, str(exc))
+                return
+            wx.CallAfter(self._inspect_done, items, title, False, "torrent")
+            return
         try:
             share = filehost_backend.inspect_url(url, direct=direct)
             if direct and share is None:
@@ -356,6 +365,10 @@ class UrlPanel(wx.Panel):
                 elif engine == "soulseek":
                     added.append(
                         self.frame.queue.add_soulseek(item, item["title"])
+                    )
+                elif engine == "torrent":
+                    added.append(
+                        self.frame.queue.add_torrent(item, item["title"])
                     )
                 elif engine in ("sideb", "deezer"):
                     added.append(
