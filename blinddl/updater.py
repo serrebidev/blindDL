@@ -1779,8 +1779,17 @@ def ensure_deno(log):
     return ensure_external_tools(log, ("DenoLand.Deno",))
 
 
+def installed_by_nix():
+    """Whether Nix installed this copy (Sona Linux, NixOS), so it is read-only."""
+    return os.path.abspath(__file__).startswith("/nix/store/")
+
+
 def run_full_update(log, include_winget=True):
     """Update everything. log(str) receives human-readable progress lines."""
+    if installed_by_nix():
+        log("This copy of blindDL and its tools are updated by your system's "
+            "software manager.")
+        return False
     started = time.time()
     log("Checking for updates...")
     changed = update_pip_packages(log)

@@ -327,3 +327,14 @@ def test_macos_update_selects_the_dmg(machine, arch):
         update = updater._select_update(release)
     assert update.package_name.endswith(f"macos-{arch}.dmg")
     assert update.checksum_name == f"SHA256SUMS-macos-{arch}.txt"
+
+
+def test_a_nix_copy_leaves_updates_to_the_system(monkeypatch):
+    from blinddl import updater
+
+    monkeypatch.setattr(updater, "installed_by_nix", lambda: True)
+    monkeypatch.setattr(
+        updater, "_run", lambda *_args, **_kwargs: pytest.fail("ran an installer"))
+    lines = []
+    assert updater.run_full_update(lines.append) is False
+    assert "software manager" in lines[0]
